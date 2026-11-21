@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>netprobe result</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath d=%22M5 24a12 12 0 1 1 22 0%22 fill=%22none%22 stroke=%22%230ea5e9%22 stroke-width=%224%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M16 22l6-9%22 stroke=%22%23101418%22 stroke-width=%223%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--ink:#101418;--mute:#5e6876;--faint:#9aa3af;--line:#e3e7ec;--down:#0ea5e9;--up:#8b5cf6;--lat:#f59e0b;--ok:#16a34a;--warn:#d97706;--bad:#dc2626}
+@media (prefers-color-scheme:dark){:root{--bg:#0b0e12;--card:#12161c;--ink:#e9edf2;--mute:#94a0b0;--faint:#5d6876;--line:#212833;--down:#38bdf8;--up:#a78bfa;--lat:#fbbf24;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+.num{font-variant-numeric:tabular-nums}
+main{max-width:760px;margin:0 auto;padding:0 16px 48px}
+nav{display:flex;align-items:center;justify-content:space-between;padding:16px 0;gap:12px}
+.brand{font-weight:750;font-size:18px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px;color:var(--ink);text-decoration:none}
+.brand i{width:10px;height:10px;border-radius:50%;background:var(--down)}
+.btn{font:inherit;font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:9px;padding:8px 14px;cursor:pointer;text-decoration:none;display:inline-block}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.head{margin:8px 0 16px}
+.head .lbl{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.08em}
+.head h1{font:700 32px/1.1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.04em;margin:4px 0}
+.head .when{color:var(--mute)}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.k{font-size:13px;color:var(--mute);display:flex;align-items:center;gap:6px}
+.k b{width:9px;height:9px;border-radius:2px;display:inline-block}
+.v{font-size:44px;font-weight:700;letter-spacing:-.03em;line-height:1.1;margin-top:4px}
+.v small{font-size:15px;font-weight:500;color:var(--mute);margin-left:4px;letter-spacing:0}
+.small{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:12px}
+.small .v{font-size:28px}
+.s{font-size:13px;color:var(--faint);margin-top:2px}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.actions{display:flex;gap:8px;margin-top:16px;flex-wrap:wrap}
+.missing{text-align:center;padding:60px 20px;color:var(--mute)}
+.missing h1{color:var(--ink);font-size:22px}
+@media (max-width:560px){.big{grid-template-columns:1fr}.small{grid-template-columns:1fr 1fr}.v{font-size:36px}}
+</style>
+</head>
+<body>
+<main>
+<nav><a class="brand" href="/"><i></i>netprobe</a><a class="btn" href="/">Run your own test</a></nav>
+
+<div id="res" hidden>
+  <div class="head">
+    <div class="lbl">Speed test result</div>
+    <h1 id="rid">–</h1>
+    <div class="when num" id="when"></div>
+  </div>
+  <div class="big">
+    <div class="card"><div class="k"><b style="background:var(--down)"></b>Download</div><div class="v num" id="down">–</div></div>
+    <div class="card"><div class="k"><b style="background:var(--up)"></b>Upload</div><div class="v num" id="up">–</div></div>
+  </div>
+  <div class="small">
+    <div class="card"><div class="k"><b style="background:var(--lat)"></b>Latency</div><div class="v num" id="ping">–</div><div class="s num" id="ping-s"></div></div>
+    <div class="card"><div class="k"><b style="background:var(--lat)"></b>Jitter</div><div class="v num" id="jitter">–</div></div>
+    <div class="card"><div class="k"><b style="background:var(--faint)"></b>Packet loss</div><div class="v num" id="loss">–</div></div>
+  </div>
+  <div class="actions">
+    <button class="btn primary" id="copy">Copy link</button>
+    <span class="s num" id="meta" style="align-self:center"></span>
+  </div>
+</div>
+
+<div class="missing" id="missing" hidden>
+  <h1>Result not found</h1>
+  <p id="missing-msg">Check the ID and try again.</p>
+  <a class="btn" href="/">Run a speed test</a>
+</div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const fmt = (v, d) => v == null || !isFinite(v) ? '–' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(d ?? 2);
+const id = decodeURIComponent(location.pathname.split('/').pop() || '');
+
+fetch('/api/result/' + encodeURIComponent(id), { cache: 'no-store' }).then(async r => {
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || 'not found');
+  document.title = `netprobe result ${j.id}`;
+  if (location.pathname !== '/r/' + j.id) history.replaceState(null, '', '/r/' + j.id);
+  $('rid').textContent = j.id;
+  const d = new Date(j.ts * 1000);
+  $('when').textContent = d.toLocaleString([], { dateStyle: 'full', timeStyle: 'medium' }) + ' · ' + d.toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+  $('down').innerHTML = `${fmt(j.down)}<small>Mbps</small>`;
+  $('up').innerHTML = `${fmt(j.up)}<small>Mbps</small>`;
+  $('ping').innerHTML = `${fmt(j.ping)}<small>ms</small>`;
+  $('ping-s').textContent = j.down_lat != null || j.up_lat != null ? `under load ${fmt(j.down_lat)} ↓ / ${fmt(j.up_lat)} ↑ ms` : '';
+  $('jitter').innerHTML = `${fmt(j.jitter)}<small>ms</small>`;
+  const loss = j.loss;
+  $('loss').innerHTML = loss == null ? '–' : `<span class="${loss === 0 ? 'ok' : loss < 1 ? 'warn' : 'bad'}">${loss.toFixed(loss ? 1 : 0)}</span><small>%</small>`;
+  $('meta').textContent = [j.streams && `${j.streams} streams`, j.dur && `${j.dur} s per direction`].filter(Boolean).join(' · ');
+  $('res').hidden = false;
+}).catch(e => {
+  $('missing-msg').textContent = `No result with ID “${id}”. Check the ID and try again.`;
+  $('missing').hidden = false;
+});
+
+$('copy').onclick = () => {
+  const done = () => { $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy link', 1500); };
+  if (navigator.clipboard) navigator.clipboard.writeText(location.href).then(done, () => prompt('Copy this link:', location.href));
+  else prompt('Copy this link:', location.href);
+};
+</script>
+</body>
+</html>

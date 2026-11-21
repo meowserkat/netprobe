@@ -1,0 +1,625 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>netprobe</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath d=%22M5 24a12 12 0 1 1 22 0%22 fill=%22none%22 stroke=%22%230ea5e9%22 stroke-width=%224%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M16 22l6-9%22 stroke=%22%23101418%22 stroke-width=%223%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#f4f6f9;--card:#fff;--ink:#101418;--mute:#5e6876;--faint:#9aa3af;--line:#e3e7ec;--track:#e9edf2;
+  --down:#0ea5e9;--up:#8b5cf6;--lat:#f59e0b;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;--go:#0ea5e9;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0b0e12;--card:#12161c;--ink:#e9edf2;--mute:#94a0b0;--faint:#5d6876;--line:#212833;--track:#1c232c;
+  --down:#38bdf8;--up:#a78bfa;--lat:#fbbf24;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--go:#38bdf8}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.num{font-variant-numeric:tabular-nums}
+main{max-width:1040px;margin:0 auto;padding:0 16px 64px}
+nav{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 0;flex-wrap:wrap}
+.brand{font-weight:750;font-size:18px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
+.brand i{width:10px;height:10px;border-radius:50%;background:var(--down);box-shadow:0 0 0 4px color-mix(in srgb,var(--down) 25%,transparent)}
+.links{display:flex;gap:4px}
+.links a{color:var(--mute);text-decoration:none;padding:6px 12px;border-radius:8px;font-size:14px}
+.links a:hover{background:var(--card);color:var(--ink)}
+.pill{font-size:12px;color:var(--mute);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
+
+/* hero gauge */
+.hero{display:grid;place-items:center;padding:8px 0 4px}
+.gauge{position:relative;width:min(400px,92vw);aspect-ratio:1/0.86}
+.gauge svg{width:100%;height:100%;overflow:visible}
+.readout{position:absolute;inset:0;display:grid;place-items:center;text-align:center;pointer-events:none;padding-top:8%}
+.readout .big{font-size:clamp(52px,14vw,84px);font-weight:700;letter-spacing:-.04em;line-height:1}
+.readout .unit{color:var(--mute);font-size:15px;margin-top:4px}
+.readout .phase{font-size:12px;text-transform:uppercase;letter-spacing:.12em;color:var(--faint);margin-bottom:6px;min-height:18px}
+#go{position:absolute;left:50%;top:50%;transform:translate(-50%,-44%);width:42%;aspect-ratio:1;border-radius:50%;
+  border:3px solid var(--go);background:transparent;color:var(--ink);font:700 clamp(26px,7vw,40px)/1 inherit;letter-spacing:.06em;cursor:pointer;
+  transition:transform .15s, background .15s;}
+#go::after{content:"";position:absolute;inset:-12px;border-radius:50%;border:2px solid var(--go);opacity:.35;animation:ring 2.4s ease-out infinite}
+#go:hover{background:color-mix(in srgb,var(--go) 12%,transparent);transform:translate(-50%,-44%) scale(1.03)}
+@keyframes ring{0%{transform:scale(.92);opacity:.5}100%{transform:scale(1.18);opacity:0}}
+.hidden{display:none!important}
+.controls{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:6px 0 18px;color:var(--mute);font-size:13px;align-items:center}
+select,.btn{font:inherit;font-size:13px;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+.btn:hover{border-color:var(--faint)}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+label.chk{display:flex;gap:6px;align-items:center;cursor:pointer}
+
+/* result strip */
+.strip{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+.stat{padding:14px 16px;border-right:1px solid var(--line);position:relative}
+.stat:last-child{border-right:0}
+.stat .k{font-size:12px;color:var(--mute);display:flex;gap:6px;align-items:center}
+.stat .k b{width:8px;height:8px;border-radius:2px;display:inline-block}
+.stat .v{font-size:26px;font-weight:650;letter-spacing:-.02em;margin-top:2px}
+.stat .v small{font-size:12px;color:var(--mute);font-weight:500;margin-left:3px}
+.stat .s{font-size:12px;color:var(--faint);min-height:18px}
+.stat.on::after{content:"";position:absolute;left:0;right:0;bottom:0;height:3px;background:var(--c,var(--down))}
+@media (max-width:700px){.strip{grid-template-columns:repeat(2,1fr)}.stat{border-bottom:1px solid var(--line)}}
+[data-w].off{display:none!important}
+.share{display:flex;align-items:center;gap:6px 14px;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-left:4px solid var(--down);border-radius:14px;padding:8px 10px 8px 16px;margin-top:12px}
+.share .rid{font:700 19px/1 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.06em}
+.share .rhead{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.share .ract{display:flex;gap:6px;margin-left:auto}
+.share .ract .btn{padding:5px 10px}
+.share .lbl{font-size:12px;color:var(--mute)}
+.share.err{border-left-color:var(--bad)}
+.share.prev{opacity:.6}
+#share-err.hidden,#share-ok.hidden{display:none!important}
+.share .url{flex:1;min-width:160px;font:13px ui-monospace,Menlo,monospace;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+td a{color:var(--down);text-decoration:none;font-family:ui-monospace,Menlo,monospace}
+
+/* panels */
+.grid{display:grid;grid-template-columns:repeat(12,1fr);gap:12px;margin-top:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-width:0}
+.card h3{margin:0 0 10px;font-size:13px;font-weight:600;color:var(--mute);display:flex;justify-content:space-between;align-items:center;gap:8px}
+.span12{grid-column:span 12}.span7{grid-column:span 7}.span5{grid-column:span 5}.span4{grid-column:span 4}.span6{grid-column:span 6}
+@media (max-width:860px){.span7,.span5,.span4,.span6{grid-column:span 12}}
+canvas{display:block;width:100%}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--mute);font-weight:400}
+.legend span::before{content:"";display:inline-block;width:10px;height:3px;border-radius:2px;background:var(--c);margin-right:5px;vertical-align:middle}
+
+.bars{display:grid;gap:10px}
+.bar{display:grid;grid-template-columns:96px 1fr 72px;gap:10px;align-items:center;font-size:13px}
+.bar .t{height:8px;background:var(--track);border-radius:4px;overflow:hidden}
+.bar .t i{display:block;height:100%;width:0;border-radius:4px;background:var(--c);transition:width .4s}
+.bar .n{text-align:right;color:var(--mute)}
+.grade{font-size:44px;font-weight:750;letter-spacing:-.03em;line-height:1}
+.quality{display:grid;gap:8px}
+.q{display:flex;justify-content:space-between;align-items:center;font-size:14px;padding:8px 0;border-bottom:1px solid var(--line)}
+.q:last-child{border:0}
+.tag{font-size:12px;font-weight:600;padding:2px 10px;border-radius:999px;background:var(--track);color:var(--mute)}
+.tag.ok{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.tag.warn{background:color-mix(in srgb,var(--warn) 15%,transparent);color:var(--warn)}
+.tag.bad{background:color-mix(in srgb,var(--bad) 15%,transparent);color:var(--bad)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+code{font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;display:block;overflow-x:auto;white-space:nowrap}
+p.note{color:var(--mute);font-size:13px;margin:8px 0}
+
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:600;color:var(--mute);padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+td{padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+tr.me td:first-child{box-shadow:inset 3px 0 0 var(--down)}
+.tablewrap{overflow-x:auto}
+.cmp{font-size:12px;margin-left:4px}
+.tag:empty{display:none}
+.ttl{display:inline-flex;align-items:center;gap:6px}
+.help{position:relative;display:inline-flex}
+.help-btn{width:17px;height:17px;border-radius:50%;border:1.5px solid var(--faint);background:none;color:var(--mute);font:italic 700 11px/1 Georgia,serif;padding:0;cursor:pointer;display:grid;place-items:center}
+.help-btn:hover,.help-btn:focus-visible,.help.open .help-btn{border-color:var(--down);color:var(--down);outline:none}
+.tip{white-space:normal;position:absolute;left:-8px;top:calc(100% + 8px);z-index:20;width:min(300px,78vw);padding:10px 12px;border-radius:10px;background:var(--ink);color:var(--bg);font-size:12.5px;font-weight:400;line-height:1.45;box-shadow:0 8px 24px rgba(0,0,0,.18);opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .15s,transform .15s,visibility .15s}
+.tip::before{content:"";position:absolute;left:12px;top:-5px;width:10px;height:10px;background:inherit;transform:rotate(45deg)}
+.help:hover .tip,.help-btn:focus-visible + .tip,.help.open .tip{opacity:1;visibility:visible;transform:none}
+footer{margin-top:28px;text-align:center;color:var(--faint);font-size:12px}
+</style>
+</head>
+<body>
+<main>
+<nav>
+  <div class="brand"><i></i>netprobe</div>
+  <div class="links"><a href="#test">Test</a><a href="#history" data-w="history">History</a><a href="/admin">Admin</a></div>
+  <div class="pill num" id="who">connecting…</div>
+</nav>
+
+<section class="hero" id="test">
+  <div class="gauge">
+    <svg id="gsvg" viewBox="0 0 400 344" aria-hidden="true"></svg>
+    <div class="readout">
+      <div>
+        <div class="phase" id="phase"></div>
+        <div class="big num" id="big">&nbsp;</div>
+        <div class="unit" id="unit"></div>
+      </div>
+    </div>
+    <button id="go" aria-label="Start speed test">GO</button>
+  </div>
+</section>
+
+<div class="controls">
+  <label data-w="options">Duration <select id="dur"><option value="5">5 s</option><option value="10" selected>10 s</option><option value="15">15 s</option><option value="30">30 s</option></select></label>
+  <label data-w="options" title="Browsers open at most 6 connections to one server; one is kept free so latency can be measured during the test.">Streams <select id="streams"><option>1</option><option>2</option><option>3</option><option>4</option><option selected>5</option></select></label>
+  <label data-w="options">Units <select id="units"><option value="mbps">Mbps</option><option value="MBps">MB/s</option></select></label>
+  <label class="chk" data-w="options"><input type="checkbox" id="auto"> Auto-start</label>
+  <button class="btn hidden" id="again">Run again</button>
+</div>
+
+<div class="strip">
+  <div class="stat" id="st-ping" data-w="ping" style="--c:var(--lat)"><div class="k"><b style="background:var(--lat)"></b>Ping</div><div class="v num" id="v-ping">–</div><div class="s num" id="s-ping">idle latency</div></div>
+  <div class="stat" id="st-jit" data-w="jitter" style="--c:var(--lat)"><div class="k"><b style="background:var(--lat)"></b>Jitter</div><div class="v num" id="v-jit">–</div><div class="s num" id="s-jit">&nbsp;</div></div>
+  <div class="stat" id="st-down" data-w="download" style="--c:var(--down)"><div class="k"><b style="background:var(--down)"></b>Download</div><div class="v num" id="v-down">–</div><div class="s num" id="s-down">&nbsp;</div></div>
+  <div class="stat" id="st-up" data-w="upload" style="--c:var(--up)"><div class="k"><b style="background:var(--up)"></b>Upload</div><div class="v num" id="v-up">–</div><div class="s num" id="s-up">&nbsp;</div></div>
+  <div class="stat" id="st-loss" data-w="loss" style="--c:var(--bad)"><div class="k"><b style="background:var(--faint)"></b>Probe loss</div><div class="v num" id="v-loss">–</div><div class="s num" id="s-loss">&nbsp;</div></div>
+</div>
+
+<div class="share hidden" id="share" aria-live="polite">
+  <div id="share-ok" style="display:contents">
+    <span class="rhead"><span class="lbl" id="rlabel">Your result ID</span>
+      <span class="help"><button type="button" class="help-btn" aria-label="About your result ID" aria-expanded="false">i</button>
+        <span class="tip" role="tooltip" id="rhint">Give this ID to your IT admin, or share the link with anyone.</span></span></span>
+    <span class="rid" id="rid">–</span>
+    <div class="url" id="rurl"></div>
+    <div class="ract"><button class="btn" id="copylink">Copy link</button><a class="btn" id="openlink" href="#" target="_blank" rel="noopener" style="text-decoration:none">Open</a></div>
+  </div>
+  <div id="share-err" class="hidden" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap;flex:1">
+    <div style="flex:1;min-width:220px;font-size:13.5px"><b>Result not saved.</b> <span id="share-err-msg"></span></div>
+    <button class="btn" id="share-retry">Try again</button>
+  </div>
+</div>
+
+<div class="grid">
+  <div class="card span12" data-w="timeline">
+    <h3>Throughput over time <span class="legend"><span style="--c:var(--down)">Download</span><span style="--c:var(--up)">Upload</span><span style="--c:var(--lat)">Latency</span></span></h3>
+    <canvas id="tl" height="200"></canvas>
+  </div>
+
+  <div class="card span7" data-w="bufferbloat">
+    <h3><span class="ttl">Connection Grade
+      <span class="help"><button type="button" class="help-btn" aria-label="What is the connection grade?" aria-expanded="false">i</button>
+        <span class="tip" role="tooltip">How much slower the connection responds when it's busy. The bars show the median round-trip time while the link sat idle, while downloading and while uploading. A large jump means queues are filling up, which is what makes calls stutter when someone else is downloading. A+ is under 5 ms extra; F is 400 ms or more.</span></span></span>
+      <span id="bb-label" class="tag"></span></h3>
+    <div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap">
+      <div><div class="grade" id="grade">–</div></div>
+      <div class="bars" style="flex:1;min-width:240px">
+        <div class="bar" style="--c:var(--lat)"><span>Idle</span><div class="t"><i id="b-idle"></i></div><span class="n num" id="n-idle">–</span></div>
+        <div class="bar" style="--c:var(--down)"><span>Downloading</span><div class="t"><i id="b-dl"></i></div><span class="n num" id="n-dl">–</span></div>
+        <div class="bar" style="--c:var(--up)"><span>Uploading</span><div class="t"><i id="b-ul"></i></div><span class="n num" id="n-ul">–</span></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card span5" data-w="quality">
+    <h3>Good enough for…</h3>
+    <div class="quality">
+      <div class="q"><span>Video streaming (4K)</span><span class="tag" id="q-stream">–</span></div>
+      <div class="q"><span>Video calls</span><span class="tag" id="q-call">–</span></div>
+      <div class="q"><span>Online gaming / VoIP</span><span class="tag" id="q-game">–</span></div>
+      <div class="q"><span>Large file transfers</span><span class="tag" id="q-file">–</span></div>
+    </div>
+  </div>
+
+  <div class="card span6" data-w="histogram">
+    <h3>Idle latency distribution <span class="num" id="hist-sum" style="font-weight:400"></span></h3>
+    <canvas id="hist" height="150"></canvas>
+  </div>
+
+  <div class="card span6" data-w="udp">
+    <h3>True UDP packet loss</h3>
+    <p class="note" style="margin-top:0">Browsers can't send raw UDP, so <em>probe loss</em> above uses timed HTTPS requests. It catches stalls and drops, but TCP retransmits hide individual lost packets. For real per-packet loss, split upstream and downstream, run the CLI:</p>
+    <code id="cli">netprobe client HOST:9001</code>
+    <div style="margin-top:8px;display:flex;gap:8px"><button class="btn" id="copy">Copy command</button><button class="btn" id="lossonly">Re-run probe loss</button></div>
+  </div>
+
+  <div class="card span12" id="history" data-w="history">
+    <h3>History
+      <span style="display:flex;gap:8px;align-items:center;font-weight:400">
+        <label class="chk"><input type="checkbox" id="mine"> Only my IP</label>
+        <button class="btn" id="csv">Export CSV</button>
+      </span>
+    </h3>
+    <div id="vsavg" class="note" style="margin-top:0"></div>
+    <div class="tablewrap"><table>
+      <thead><tr><th>When</th><th>Result</th><th>Download</th><th>Upload</th><th>Ping</th><th>Jitter</th><th>Loaded ↓/↑</th><th>Loss</th><th>Streams</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="9" class="note">No results yet.</td></tr></tbody>
+    </table></div>
+  </div>
+</div>
+<footer class="num" id="foot"></footer>
+</main>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const median = a => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+const pct = (a, q) => { if (!a.length) return NaN; const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * q))]; };
+const store = { get(k, d) { try { const v = localStorage.getItem('np.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
+                set(k, v) { try { localStorage.setItem('np.' + k, JSON.stringify(v)); } catch {} } };
+
+let info = { client_ip: '' };
+const R = {}; // results of the current run
+let timeline = [], latPts = [], idleSamples = [], tStart = 0;
+
+/* ---------- units ---------- */
+const units = () => $('units').value;
+const conv = mbps => units() === 'MBps' ? mbps / 8 : mbps;
+const uLabel = () => units() === 'MBps' ? 'MB/s' : 'Mbps';
+function fmtSpeed(mbps) {
+  if (mbps == null || !isFinite(mbps)) return '–';
+  const v = conv(mbps); return v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+}
+const fmtMs = v => v == null || !isFinite(v) ? '–' : v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+
+/* ---------- gauge (speedtest.net style, non-linear scale) ---------- */
+const TICKS = [0, 5, 10, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+const A0 = 135, SWEEP = 270, CX = 200, CY = 200, RAD = 160;
+const toFrac = mbps => {
+  if (mbps <= 0) return 0;
+  for (let i = 1; i < TICKS.length; i++) if (mbps <= TICKS[i])
+    return (i - 1 + (mbps - TICKS[i - 1]) / (TICKS[i] - TICKS[i - 1])) / (TICKS.length - 1);
+  return 1;
+};
+const pol = (deg, r) => [CX + r * Math.cos(deg * Math.PI / 180), CY + r * Math.sin(deg * Math.PI / 180)];
+const arc = (f0, f1, r) => {
+  const a = A0 + SWEEP * f0, b = A0 + SWEEP * f1, [x0, y0] = pol(a, r), [x1, y1] = pol(b, r);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${r} ${r} 0 ${b - a > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+};
+function buildGauge() {
+  const tickLabels = TICKS.map((t, i) => {
+    const [x, y] = pol(A0 + SWEEP * i / (TICKS.length - 1), RAD - 34);
+    const lbl = units() === 'MBps' ? (t / 8 >= 1 ? +(t / 8).toFixed(0) : +(t / 8).toFixed(1)) : (t >= 1000 ? t / 1000 + 'G' : t);
+    return `<text x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}" text-anchor="middle" font-size="12" fill="var(--faint)" class="num">${lbl}</text>`;
+  }).join('');
+  $('gsvg').innerHTML = `
+    <defs><linearGradient id="gfill" x1="0" x2="1"><stop offset="0" style="stop-color:var(--gA)"/><stop offset="1" style="stop-color:var(--gB)"/></linearGradient></defs>
+    <path d="${arc(0, 1, RAD)}" fill="none" stroke="var(--track)" stroke-width="18" stroke-linecap="round"/>
+    <path id="gval" d="${arc(0, 0.0001, RAD)}" fill="none" stroke="url(#gfill)" stroke-width="18" stroke-linecap="round" opacity="0"/>
+    ${tickLabels}
+    <g id="needle" style="transition:transform .25s ease-out;transform-origin:${CX}px ${CY}px;transform:rotate(${A0}deg)" opacity="0">
+      <path d="M${CX + RAD - 52} ${CY - 4} L${CX + RAD - 14} ${CY} L${CX + RAD - 52} ${CY + 4} Z" fill="var(--ink)" opacity=".85"/>
+    </g>`;
+}
+function setGauge(mbps, kind) {
+  const f = Math.max(0.0001, toFrac(mbps));
+  const c = kind === 'up' ? 'var(--up)' : 'var(--down)';
+  document.documentElement.style.setProperty('--gA', 'color-mix(in srgb,' + c + ' 55%,transparent)');
+  document.documentElement.style.setProperty('--gB', c);
+  $('gval').setAttribute('d', arc(0, f, RAD)); $('gval').setAttribute('opacity', 1);
+  $('needle').style.transform = `rotate(${A0 + SWEEP * f}deg)`; $('needle').setAttribute('opacity', 1);
+  $('big').textContent = fmtSpeed(mbps); $('unit').textContent = uLabel();
+}
+
+/* ---------- live timeline (speedof.me style) ---------- */
+function sizeCanvas(cv) {
+  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = +cv.getAttribute('height');
+  cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px';
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); return [g, w, h];
+}
+function drawTimeline() {
+  const [g, w, h] = sizeCanvas($('tl')), pad = { l: 44, r: 44, t: 10, b: 22 };
+  const tMax = Math.max(5, ...timeline.map(p => p.t), ...latPts.map(p => p.t));
+  const vMax = Math.max(1, ...timeline.map(p => p.v)) * 1.15;
+  const lMax = Math.max(10, ...latPts.map(p => p.v)) * 1.2;
+  const X = t => pad.l + t / tMax * (w - pad.l - pad.r), Y = v => h - pad.b - v / vMax * (h - pad.t - pad.b);
+  g.font = '11px system-ui'; g.fillStyle = css('--faint'); g.strokeStyle = css('--line'); g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = pad.t + i * (h - pad.t - pad.b) / 4; g.beginPath(); g.moveTo(pad.l, y); g.lineTo(w - pad.r, y); g.stroke();
+    g.textAlign = 'right'; g.fillText(fmtSpeed(vMax * (1 - i / 4)), pad.l - 6, y + 4);
+    g.textAlign = 'left'; g.fillText(fmtMs(lMax * (1 - i / 4)), w - pad.r + 6, y + 4);
+  }
+  g.textAlign = 'center'; for (let s = 0; s <= tMax; s += Math.ceil(tMax / 8)) g.fillText(s + 's', X(s), h - 6);
+  g.textAlign = 'left'; g.fillText(uLabel(), 4, h - 6); g.textAlign = 'right'; g.fillText('ms', w - 4, h - 6);
+  for (const kind of ['down', 'up']) {
+    const pts = timeline.filter(p => p.k === kind); if (pts.length < 2) continue;
+    const col = css(kind === 'down' ? '--down' : '--up');
+    g.beginPath(); pts.forEach((p, i) => i ? g.lineTo(X(p.t), Y(p.v)) : g.moveTo(X(p.t), Y(p.v)));
+    g.strokeStyle = col; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+    g.lineTo(X(pts.at(-1).t), Y(0)); g.lineTo(X(pts[0].t), Y(0)); g.closePath();
+    g.fillStyle = col + '22'; g.fill();
+  }
+  g.fillStyle = css('--lat');
+  for (const p of latPts) { g.beginPath(); g.arc(X(p.t), h - pad.b - p.v / lMax * (h - pad.t - pad.b), 2.2, 0, 7); g.fill(); }
+}
+
+/* ---------- latency histogram (Cloudflare style) ---------- */
+function drawHist() {
+  const [g, w, h] = sizeCanvas($('hist'));
+  if (!idleSamples.length) { g.fillStyle = css('--faint'); g.font = '13px system-ui'; g.fillText('Run a test to see the distribution', 8, h / 2); return; }
+  const lo = Math.min(...idleSamples), hi = Math.max(...idleSamples), n = 20, bw = Math.max((hi - lo) / n, 0.01);
+  const bins = Array(n).fill(0); idleSamples.forEach(v => bins[Math.min(n - 1, Math.floor((v - lo) / bw))]++);
+  const mx = Math.max(...bins), pb = 20, cw = (w - 8) / n;
+  g.fillStyle = css('--lat');
+  bins.forEach((c, i) => { const bh = c / mx * (h - pb - 6); g.fillRect(4 + i * cw + 1, h - pb - bh, cw - 2, bh); });
+  g.fillStyle = css('--faint'); g.font = '11px system-ui';
+  g.textAlign = 'left'; g.fillText(fmtMs(lo) + ' ms', 4, h - 4); g.textAlign = 'right'; g.fillText(fmtMs(hi) + ' ms', w - 4, h - 4);
+  $('hist-sum').textContent = `${idleSamples.length} samples · p50 ${fmtMs(median(idleSamples))} · p90 ${fmtMs(pct(idleSamples, .9))} ms`;
+}
+
+/* ---------- measurement primitives ---------- */
+async function ping(timeout = 2000) {
+  const ac = new AbortController(), t = setTimeout(() => ac.abort(), timeout), t0 = performance.now();
+  try { await fetch('/ping?r=' + Math.random(), { cache: 'no-store', signal: ac.signal }); return performance.now() - t0; }
+  catch { return null; } finally { clearTimeout(t); }
+}
+
+function setStat(k, html, sub) { $('v-' + k).innerHTML = html; if (sub != null) $('s-' + k).textContent = sub; }
+function active(k) { for (const s of ['ping', 'jit', 'down', 'up', 'loss']) $('st-' + s).classList.toggle('on', s === k); }
+
+async function latencyTest() {
+  active('ping'); $('phase').textContent = 'Latency'; $('unit').textContent = 'ms';
+  await ping(); await ping(); // warm up connection + TLS session
+  idleSamples = [];
+  for (let i = 0; i < 30; i++) {
+    const r = await ping(); if (r != null) idleSamples.push(r);
+    $('big').textContent = fmtMs(median(idleSamples)); await sleep(40);
+  }
+  R.ping = median(idleSamples); R.ping_min = Math.min(...idleSamples); R.ping_p90 = pct(idleSamples, .9);
+  R.jitter = idleSamples.slice(1).reduce((s, v, i) => s + Math.abs(v - idleSamples[i]), 0) / Math.max(1, idleSamples.length - 1);
+  setStat('ping', `${fmtMs(R.ping)}<small>ms</small>`, `min ${fmtMs(Math.min(...idleSamples))} · p90 ${fmtMs(pct(idleSamples, .9))}`);
+  setStat('jit', `${fmtMs(R.jitter)}<small>ms</small>`, 'mean Δ between pings');
+  drawHist();
+}
+
+async function throughput(kind, secs, streams, worker) {
+  active(kind); $('phase').textContent = kind === 'down' ? 'Download' : 'Upload';
+  let bytes = 0, stop = false; const add = n => { bytes += n; };
+  const t0 = performance.now(), loaded = [], samples = [];
+  const workers = Array.from({ length: streams }, () => worker(add, () => stop));
+  const pinger = (async () => { await sleep(1000); while (!stop) { const r = await ping(3000); if (r != null && !stop) { loaded.push(r); latPts.push({ t: (performance.now() - tStart) / 1000, v: r }); } await sleep(200); } })();
+  let last = 0, lastT = t0, ewma = 0;
+  while (performance.now() - t0 < secs * 1000) {
+    await sleep(150);
+    const now = performance.now(), mbps = (bytes - last) * 8 / ((now - lastT) / 1000) / 1e6;
+    last = bytes; lastT = now;
+    ewma = ewma ? ewma * 0.7 + mbps * 0.3 : mbps;
+    if (now - t0 > 1500) samples.push(mbps); // skip TCP slow start
+    timeline.push({ k: kind, t: (now - tStart) / 1000, v: mbps });
+    setGauge(ewma, kind); setStat(kind, `${fmtSpeed(ewma)}<small>${uLabel()}</small>`); drawTimeline();
+  }
+  stop = true;
+  await Promise.allSettled([...workers, pinger]);
+  samples.sort((a, b) => a - b);
+  const trimmed = samples.slice(Math.floor(samples.length * .1), Math.ceil(samples.length * .9));
+  const result = trimmed.length ? trimmed.reduce((a, b) => a + b, 0) / trimmed.length : 0;
+  R[kind] = result; R[kind + '_lat'] = median(loaded); R[kind + '_mb'] = bytes / 1e6; R[kind + '_peak'] = samples.at(-1);
+  setGauge(result, kind);
+  setStat(kind, `${fmtSpeed(result)}<small>${uLabel()}</small>`, `${(bytes / 1e6).toFixed(0)} MB · peak ${fmtSpeed(samples.at(-1))}`);
+  return result;
+}
+
+const downloadWorker = async (add, stopped) => {
+  while (!stopped()) {
+    const ac = new AbortController();
+    try {
+      const res = await fetch('/download?bytes=' + 512 * 1024 * 1024 + '&r=' + Math.random(), { cache: 'no-store', signal: ac.signal });
+      const rd = res.body.getReader();
+      for (;;) { const { done, value } = await rd.read(); if (done) break; add(value.length); if (stopped()) { ac.abort(); break; } }
+    } catch { if (!stopped()) await sleep(100); }
+  }
+};
+let upBlob;
+function uploadBlob() {
+  if (upBlob) return upBlob;
+  const chunk = new Uint8Array(1 << 20);
+  for (let o = 0; o < chunk.length; o += 65536) crypto.getRandomValues(chunk.subarray(o, o + 65536));
+  return upBlob = new Blob(Array(32).fill(chunk));
+}
+const uploadWorker = (add, stopped) => new Promise(resolve => {
+  const blob = uploadBlob();
+  const once = () => {
+    if (stopped()) return resolve();
+    const x = new XMLHttpRequest(); let prev = 0;
+    x.open('POST', '/upload?r=' + Math.random());
+    x.upload.onprogress = e => { add(e.loaded - prev); prev = e.loaded; if (stopped()) x.abort(); };
+    x.onloadend = once; x.send(blob);
+  };
+  once();
+});
+
+async function lossTest(count = 200, intervalMs = 25, timeout = 1000) {
+  active('loss'); $('phase').textContent = 'Probe loss'; $('unit').textContent = '% lost';
+  let lost = 0, done = 0; const rtts = [], jobs = [];
+  for (let i = 0; i < count; i++) {
+    jobs.push(ping(timeout).then(r => {
+      done++; if (r == null) lost++; else rtts.push(r);
+      $('big').textContent = (lost / done * 100).toFixed(1);
+      setStat('loss', `${(lost / done * 100).toFixed(1)}<small>%</small>`, `${done}/${count} probes`);
+    }));
+    await sleep(intervalMs);
+  }
+  await Promise.all(jobs);
+  R.loss = lost / count * 100;
+  const cls = R.loss === 0 ? 'ok' : R.loss < 1 ? 'warn' : 'bad';
+  setStat('loss', `<span class="${cls}">${R.loss.toFixed(R.loss ? 1 : 0)}</span><small>%</small>`, `${lost}/${count} lost · p95 ${fmtMs(pct(rtts, .95))} ms`);
+}
+
+/* ---------- analysis (Cloudflare-style quality + bufferbloat) ---------- */
+function tag(id, level) {
+  const map = { ok: 'Great', warn: 'Okay', bad: 'Poor' };
+  $(id).className = 'tag ' + level; $(id).textContent = map[level];
+}
+function analyse() {
+  const idle = R.ping, dl = R.down_lat, ul = R.up_lat, worst = Math.max(dl || 0, ul || 0);
+  const mx = Math.max(idle || 0, dl || 0, ul || 0, 1);
+  for (const [b, n, v] of [['b-idle', 'n-idle', idle], ['b-dl', 'n-dl', dl], ['b-ul', 'n-ul', ul]]) {
+    $(b).style.width = (isFinite(v) ? Math.max(2, v / mx * 100) : 0) + '%'; $(n).textContent = fmtMs(v) + ' ms';
+  }
+  const delta = worst - idle;
+  const g = !isFinite(delta) ? '–' : delta < 5 ? 'A+' : delta < 30 ? 'A' : delta < 60 ? 'B' : delta < 200 ? 'C' : delta < 400 ? 'D' : 'F';
+  $('grade').textContent = g; $('grade').className = 'grade ' + ({ 'A+': 'ok', A: 'ok', B: 'warn', C: 'warn' }[g] || 'bad');
+  $('bb-label').textContent = isFinite(delta) ? `+${fmtMs(delta)} ms under load` : '';
+  const loss = R.loss ?? 0;
+  tag('q-stream', R.down >= 25 && loss < 2 ? 'ok' : R.down >= 8 ? 'warn' : 'bad');
+  tag('q-call', R.down >= 10 && R.up >= 4 && worst < 100 && R.jitter < 15 && loss < 1 ? 'ok' : R.down >= 3 && R.up >= 1.5 && worst < 250 && loss < 3 ? 'warn' : 'bad');
+  tag('q-game', idle < 30 && worst < 60 && R.jitter < 8 && loss < 0.5 ? 'ok' : idle < 70 && worst < 150 && R.jitter < 20 && loss < 2 ? 'warn' : 'bad');
+  tag('q-file', R.down >= 500 && R.up >= 200 ? 'ok' : R.down >= 50 && R.up >= 20 ? 'warn' : 'bad');
+}
+
+/* ---------- history (testmy.net style) ---------- */
+let history = [];
+async function loadHistory() {
+  try { history = await (await fetch('/api/results', { cache: 'no-store' })).json(); } catch { history = []; }
+  renderHistory();
+}
+function renderHistory() {
+  const mine = $('mine').checked, rows = history.filter(r => !mine || r.mine);
+  const fmtT = ts => new Date(ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  $('rows').innerHTML = rows.length ? rows.map(r => `<tr class="${r.mine ? 'me' : ''}">
+    <td>${fmtT(r.ts)}</td><td>${r.id ? `<a href="/r/${r.id}">${r.id}</a>` : '<span style="color:var(--faint)">–</span>'}</td>
+    <td class="num">${fmtSpeed(r.down)} <small style="color:var(--faint)">${uLabel()}</small></td>
+    <td class="num">${fmtSpeed(r.up)}</td><td class="num">${fmtMs(r.ping)} ms</td><td class="num">${fmtMs(r.jitter)} ms</td>
+    <td class="num">${fmtMs(r.down_lat)} / ${fmtMs(r.up_lat)} ms</td><td class="num">${r.loss == null ? '–' : r.loss.toFixed(1) + '%'}</td><td class="num">${r.streams ?? '–'}</td></tr>`).join('')
+    : '<tr><td colspan="9" class="note">No results yet.</td></tr>';
+  // compare latest own result to own average of the previous ones
+  const own = history.filter(r => r.mine && r.down != null);
+  if (own.length >= 2) {
+    const [cur, ...prev] = own, avg = k => prev.reduce((s, r) => s + (r[k] || 0), 0) / prev.length;
+    const d = (a, b) => { const p = (a - b) / b * 100; return isFinite(p) ? `<span class="${p >= 0 ? 'ok' : 'bad'} cmp">${p >= 0 ? '+' : ''}${p.toFixed(0)}%</span>` : ''; };
+    $('vsavg').innerHTML = `Your latest vs your average of ${prev.length} earlier test${prev.length > 1 ? 's' : ''}: download ${fmtSpeed(cur.down)} ${uLabel()} ${d(cur.down, avg('down'))} · upload ${fmtSpeed(cur.up)} ${d(cur.up, avg('up'))} · ping ${fmtMs(cur.ping)} ms`;
+  } else $('vsavg').textContent = '';
+}
+$('mine').onchange = renderHistory;
+$('csv').onclick = () => {
+  const head = ['time', 'result_id', 'download_mbps', 'upload_mbps', 'ping_ms', 'jitter_ms', 'loaded_down_ms', 'loaded_up_ms', 'probe_loss_pct', 'streams'];
+  const lines = history.map(r => [new Date(r.ts * 1000).toISOString(), r.id || '', r.down, r.up, r.ping, r.jitter, r.down_lat, r.up_lat, r.loss, r.streams].map(v => v ?? '').join(','));
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([[head.join(','), ...lines].join('\n')], { type: 'text/csv' }));
+  a.download = 'netprobe-history.csv'; a.click(); URL.revokeObjectURL(a.href);
+};
+
+/* ---------- help icons: hover/focus on desktop, tap to toggle on touch ---------- */
+for (const h of document.querySelectorAll('.help')) {
+  const btn = h.querySelector('.help-btn');
+  btn.onclick = e => { e.stopPropagation(); const o = h.classList.toggle('open'); btn.setAttribute('aria-expanded', o); };
+}
+document.addEventListener('click', () => { for (const h of document.querySelectorAll('.help.open')) { h.classList.remove('open'); h.querySelector('.help-btn').setAttribute('aria-expanded', 'false'); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') document.dispatchEvent(new Event('click')); });
+
+/* ---------- save + share ---------- */
+let lastSave = null; // [secs, streams] of the most recent attempt, for "Try again"
+function showShare(id, label, hint) {
+  const path = '/r/' + id;
+  $('rid').textContent = id; $('rurl').textContent = location.origin + path; $('openlink').href = path;
+  $('rlabel').textContent = label; $('rhint').textContent = hint;
+  $('share-ok').classList.remove('hidden'); $('share-err').classList.add('hidden');
+  $('share').classList.remove('hidden', 'err', 'prev');
+}
+function showPrevious() {
+  if ($('share').classList.contains('hidden')) return;
+  $('rlabel').textContent = 'Previous result'; $('rhint').textContent = 'Testing… your new result ID appears here when the test finishes.';
+  $('share').classList.add('prev');
+}
+function showSaveError(msg) {
+  $('share-err-msg').textContent = msg;
+  $('share-ok').classList.add('hidden'); $('share-err').classList.remove('hidden');
+  $('share').classList.remove('hidden', 'prev'); $('share').classList.add('err');
+}
+async function saveResult(secs, streams) {
+  lastSave = [secs, streams];
+  const keys = ['down', 'up', 'ping', 'jitter', 'loss', 'down_lat', 'up_lat', 'ping_min', 'ping_p90', 'down_peak', 'up_peak', 'down_mb', 'up_mb'];
+  const q = new URLSearchParams({ streams, dur: secs });
+  for (const k of keys) if (R[k] != null && isFinite(R[k])) q.set(k, R[k]);
+  $('rlabel').textContent = 'Saving result…';
+  try {
+    const ac = new AbortController(), t = setTimeout(() => ac.abort(), 15000);
+    const res = await fetch('/api/results?' + q, { method: 'POST', cache: 'no-store', signal: ac.signal });
+    clearTimeout(t);
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.id) throw new Error(j.error || `the server answered HTTP ${res.status}`);
+    showShare(j.id, 'Your result ID', 'Give this ID to your IT admin, or share the link with anyone.');
+    store.set('lastId', j.id);
+  } catch (e) {
+    const why = e.name === 'AbortError' ? 'the server took too long to answer' : e.message === 'Failed to fetch' ? 'the server could not be reached' : e.message;
+    showSaveError(`Your speeds are shown above, but they couldn't be saved (${why}). Check the server is still running, then try again.`);
+  }
+  if (!cfg.hidden.includes('history')) await loadHistory();
+}
+$('share-retry').onclick = async () => {
+  if (!lastSave || running) return;
+  $('share-retry').disabled = true;
+  await saveResult(...lastSave);
+  $('share-retry').disabled = false;
+};
+/* Bring back this browser's last result after a reload. */
+async function restoreLast() {
+  const id = store.get('lastId'); if (!id) return;
+  try {
+    const r = await fetch('/api/result/' + encodeURIComponent(id), { cache: 'no-store' });
+    if (!r.ok) { if (r.status === 404) store.set('lastId', null); return; }
+    const j = await r.json();
+    if (!running && $('share').classList.contains('hidden')) {
+      const when = new Date(j.ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      showShare(j.id, `Your last result · ${when}`, 'Run a new test any time; this link keeps working.');
+    }
+  } catch {}
+}
+$('copylink').onclick = () => {
+  const t = $('rurl').textContent;
+  const done = () => { $('copylink').textContent = 'Copied'; setTimeout(() => $('copylink').textContent = 'Copy link', 1500); };
+  if (navigator.clipboard) navigator.clipboard.writeText(t).then(done, () => prompt('Copy this link:', t));
+  else prompt('Copy this link:', t);
+};
+
+/* ---------- run ---------- */
+let running = false;
+async function run() {
+  if (running) return; running = true;
+  $('go').classList.add('hidden'); $('again').classList.add('hidden');
+  if ($('share').classList.contains('err')) $('share').classList.add('hidden'); else showPrevious();
+  for (const k of Object.keys(R)) delete R[k];
+  timeline = []; latPts = []; tStart = performance.now();
+  const secs = +$('dur').value, streams = +$('streams').value;
+  try {
+    await latencyTest();
+    await throughput('down', secs, streams, downloadWorker);
+    await throughput('up', secs, streams, uploadWorker);
+    await lossTest();
+    analyse();
+    $('phase').textContent = 'Download'; setGauge(R.down, 'down'); active(null);
+    await saveResult(secs, streams);
+  } catch (e) { $('phase').textContent = 'Error: ' + e.message; }
+  running = false; $('again').classList.remove('hidden');
+}
+$('go').onclick = run; $('again').onclick = run;
+$('lossonly').onclick = async () => { if (running) return; running = true; await lossTest(); if (R.down != null) analyse(); running = false; };
+$('copy').onclick = () => navigator.clipboard?.writeText($('cli').textContent).then(() => { $('copy').textContent = 'Copied'; setTimeout(() => $('copy').textContent = 'Copy command', 1500); });
+
+/* settings persistence */
+for (const id of ['dur', 'streams', 'units']) { const v = store.get(id); if (v != null && [...$(id).options].some(o => o.value == v)) $(id).value = v; $(id).onchange = () => { store.set(id, $(id).value); if (id === 'units') { buildGauge(); if (R.down != null) { setGauge(R.down, 'down'); setStat('down', `${fmtSpeed(R.down)}<small>${uLabel()}</small>`); setStat('up', `${fmtSpeed(R.up)}<small>${uLabel()}</small>`); } drawTimeline(); renderHistory(); } }; }
+for (const id of ['auto', 'mine']) { const v = store.get(id); if (v != null) $(id).checked = v; $(id).addEventListener('change', () => store.set(id, $(id).checked)); }
+
+addEventListener('resize', () => { drawTimeline(); drawHist(); });
+buildGauge(); drawTimeline(); drawHist();
+/* admin-controlled widgets and defaults */
+let cfg = { hidden: [], duration: 10, streams: 5 };
+async function applySettings() {
+  try { cfg = await (await fetch('/api/settings', { cache: 'no-store' })).json(); } catch {}
+  for (const el of document.querySelectorAll('[data-w]')) el.classList.toggle('off', cfg.hidden.includes(el.dataset.w));
+  // A card whose neighbour is hidden takes the full row.
+  for (const [a, b] of [['bufferbloat', 'quality'], ['histogram', 'udp']]) {
+    const ea = document.querySelector(`.card[data-w="${a}"]`), eb = document.querySelector(`.card[data-w="${b}"]`);
+    const ha = cfg.hidden.includes(a), hb = cfg.hidden.includes(b);
+    ea.style.gridColumn = hb && !ha ? 'span 12' : ''; eb.style.gridColumn = ha && !hb ? 'span 12' : '';
+  }
+  const strip = document.querySelector('.strip');
+  strip.classList.toggle('hidden', ![...strip.children].some(c => !c.classList.contains('off')));
+  const optionsHidden = cfg.hidden.includes('options');
+  // Admin defaults apply when options are locked, or when this browser has no choice saved yet.
+  if (optionsHidden || store.get('dur') == null) $('dur').value = String(cfg.duration);
+  if (optionsHidden || store.get('streams') == null) $('streams').value = String(cfg.streams);
+  if (optionsHidden) $('units').value = 'mbps';
+}
+
+Promise.all([applySettings(), fetch('/api/info').then(r => r.json())]).then(([, i]) => {
+  info = i;
+  $('who').textContent = `You ${i.client_ip} → ${location.host} · ${i.tls}`;
+  $('cli').textContent = `netprobe client ${location.hostname}:${i.udp_port} --count 1000 --interval-ms 10`;
+  $('foot').textContent = `netprobe v${i.version}`;
+  if (!cfg.hidden.includes('history')) loadHistory();
+  restoreLast();
+  if ($('auto').checked) run();
+}).catch(() => { $('who').textContent = 'server unreachable'; });
+</script>
+</body>
+</html>

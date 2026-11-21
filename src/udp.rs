@@ -1,0 +1,203 @@
+//! UDP packet-loss test: echo responder (server) and measuring client.
+//!
+//! Wire format (big-endian), minimum 28 bytes, padded to the requested size:
+//!   0..4   magic  b"NPRB"
+//!   4..12  session id (u64, random per client run)
+//!   12..16 sequence number (u32; u32::MAX = stats query, not counted)
+//!   16..24 client send timestamp (u64 ns since client start)
+//!   24..28 server: packets received for this session so far (u32)
+//!
+//! Because the server reports how many probes it received, the client can
+//! split loss into upstream (client→server) and downstream (server→client).
+
+use std::collections::HashMap;
+use std::io;
+use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAGIC: &[u8; 4] = b"NPRB";
+const HDR: usize = 28;
+const QUERY: u32 = u32::MAX;
+
+pub fn serve(sock: UdpSocket) {
+    let mut sessions: HashMap<(std::net::SocketAddr, u64), (u32, Instant)> = HashMap::new();
+    let mut buf = [0u8; 65535];
+    let mut since_prune = 0u32;
+    loop {
+        let (n, peer) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        if n < HDR || &buf[0..4] != MAGIC {
+            continue;
+        }
+        let sid = u64::from_be_bytes(buf[4..12].try_into().unwrap());
+        let seq = u32::from_be_bytes(buf[12..16].try_into().unwrap());
+        let now = Instant::now();
+        let entry = sessions.entry((peer, sid)).or_insert((0, now));
+        if seq != QUERY {
+            entry.0 = entry.0.saturating_add(1);
+        }
+        entry.1 = now;
+        buf[24..28].copy_from_slice(&entry.0.to_be_bytes());
+        let _ = sock.send_to(&buf[..n], peer);
+
+        since_prune += 1;
+        if since_prune >= 10_000 {
+            since_prune = 0;
+            sessions.retain(|_, (_, seen)| now.duration_since(*seen) < Duration::from_secs(120));
+        }
+    }
+}
+
+pub struct ClientConfig {
+    pub count: u32,
+    pub interval_ms: u64,
+    pub size: usize,
+    pub timeout_ms: u64,
+}
+
+#[derive(Default)]
+struct RecvState {
+    rtt_ns: Vec<Option<u64>>,
+    duplicates: u32,
+    reordered: u32,
+    highest_seq: Option<u32>,
+    server_count: u32,
+    query_reply: Option<u32>,
+}
+
+fn encode(buf: &mut [u8], sid: u64, seq: u32, ts: u64) {
+    buf[0..4].copy_from_slice(MAGIC);
+    buf[4..12].copy_from_slice(&sid.to_be_bytes());
+    buf[12..16].copy_from_slice(&seq.to_be_bytes());
+    buf[16..24].copy_from_slice(&ts.to_be_bytes());
+    buf[24..28].copy_from_slice(&0u32.to_be_bytes());
+}
+
+pub fn client(target: &str, cfg: ClientConfig) -> io::Result<()> {
+    let size = cfg.size.clamp(HDR, 1472);
+    let count = cfg.count.clamp(1, QUERY - 1);
+    let sock = UdpSocket::bind("0.0.0.0:0")?;
+    sock.connect(target)?;
+    sock.set_read_timeout(Some(Duration::from_millis(100)))?;
+
+    let sid = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
+        ^ (std::process::id() as u64).rotate_left(32);
+    let start = Instant::now();
+    let state = Arc::new(Mutex::new(RecvState { rtt_ns: vec![None; count as usize], ..Default::default() }));
+    let done = Arc::new(AtomicBool::new(false));
+
+    let rx = {
+        let sock = sock.try_clone()?;
+        let state = state.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while !done.load(Ordering::Relaxed) {
+                let n = match sock.recv(&mut buf) {
+                    Ok(n) => n,
+                    Err(_) => continue,
+                };
+                let now = start.elapsed().as_nanos() as u64;
+                if n < HDR || &buf[0..4] != MAGIC || u64::from_be_bytes(buf[4..12].try_into().unwrap()) != sid {
+                    continue;
+                }
+                let seq = u32::from_be_bytes(buf[12..16].try_into().unwrap());
+                let ts = u64::from_be_bytes(buf[16..24].try_into().unwrap());
+                let srv = u32::from_be_bytes(buf[24..28].try_into().unwrap());
+                let mut s = state.lock().unwrap();
+                if seq == QUERY {
+                    s.query_reply = Some(srv);
+                    continue;
+                }
+                s.server_count = s.server_count.max(srv);
+                let Some(slot) = s.rtt_ns.get(seq as usize).copied() else { continue };
+                if slot.is_some() {
+                    s.duplicates += 1;
+                    continue;
+                }
+                s.rtt_ns[seq as usize] = Some(now.saturating_sub(ts));
+                match s.highest_seq {
+                    Some(h) if seq < h => s.reordered += 1,
+                    _ => s.highest_seq = Some(seq),
+                }
+            }
+        })
+    };
+
+    eprintln!(
+        "netprobe: {count} UDP probes of {size} B to {target} every {} ms (~{:.1} s)",
+        cfg.interval_ms,
+        count as f64 * cfg.interval_ms as f64 / 1000.0
+    );
+    let mut buf = vec![0u8; size];
+    let interval = Duration::from_millis(cfg.interval_ms);
+    let mut send_errors = 0u32;
+    for seq in 0..count {
+        // Deadline scheduling so send jitter doesn't accumulate drift.
+        let due = start + interval * seq;
+        let now = Instant::now();
+        if due > now {
+            std::thread::sleep(due - now);
+        }
+        encode(&mut buf, sid, seq, start.elapsed().as_nanos() as u64);
+        if sock.send(&buf).is_err() {
+            send_errors += 1;
+        }
+        if count >= 20 && seq % (count / 20) == 0 {
+            eprint!("\r  sending… {:>3}%", seq as u64 * 100 / count as u64);
+        }
+    }
+    eprintln!("\r  sending… 100%  — waiting {} ms for stragglers", cfg.timeout_ms);
+    std::thread::sleep(Duration::from_millis(cfg.timeout_ms));
+
+    // Ask the server for its authoritative received count (a few tries).
+    let mut q = vec![0u8; HDR];
+    for _ in 0..5 {
+        encode(&mut q, sid, QUERY, 0);
+        let _ = sock.send(&q);
+        std::thread::sleep(Duration::from_millis(300));
+        if state.lock().unwrap().query_reply.is_some() {
+            break;
+        }
+    }
+    done.store(true, Ordering::Relaxed);
+    let _ = rx.join();
+
+    let s = state.lock().unwrap();
+    let sent = count - send_errors;
+    let rtts: Vec<f64> = s.rtt_ns.iter().flatten().map(|&n| n as f64 / 1e6).collect();
+    let received = rtts.len() as u32;
+    let server_rx = s.query_reply.unwrap_or(s.server_count).min(sent).max(received);
+    let up_lost = sent - server_rx;
+    let down_lost = server_rx - received;
+    let pct = |a: u32, b: u32| if b == 0 { 0.0 } else { a as f64 * 100.0 / b as f64 };
+
+    println!();
+    println!("  Packets sent        {sent}");
+    println!("  Received by server  {server_rx}{}", if s.query_reply.is_none() { "  (estimate — stats query unanswered)" } else { "" });
+    println!("  Received back       {received}");
+    println!("  Upstream loss       {:>6.2} %  ({up_lost})", pct(up_lost, sent));
+    println!("  Downstream loss     {:>6.2} %  ({down_lost})", pct(down_lost, server_rx));
+    println!("  Total loss          {:>6.2} %  ({})", pct(sent - received, sent), sent - received);
+    println!("  Duplicates          {}", s.duplicates);
+    println!("  Out of order        {}", s.reordered);
+    if !rtts.is_empty() {
+        let mut sorted = rtts.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let avg = rtts.iter().sum::<f64>() / rtts.len() as f64;
+        let jitter = if rtts.len() > 1 {
+            rtts.windows(2).map(|w| (w[1] - w[0]).abs()).sum::<f64>() / (rtts.len() - 1) as f64
+        } else {
+            0.0
+        };
+        let p = |q: f64| sorted[((sorted.len() - 1) as f64 * q).round() as usize];
+        println!("  RTT min/avg/max     {:.3} / {:.3} / {:.3} ms", sorted[0], avg, sorted[sorted.len() - 1]);
+        println!("  RTT p50/p95/p99     {:.3} / {:.3} / {:.3} ms", p(0.5), p(0.95), p(0.99));
+        println!("  Jitter (mean Δ)     {:.3} ms", jitter);
+    }
+    Ok(())
+}

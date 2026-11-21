@@ -1,0 +1,44 @@
+# Builds a standalone Windows release of netprobe.
+#
+#   powershell -ExecutionPolicy Bypass -File .\build-release.ps1
+#
+# Output (same names every release, so it can be unzipped over the last one):
+#   dist\netprobe\netprobe.exe      the program: copy this one file to any Windows 10/11 PC
+#   dist\netprobe-windows.zip       the same folder, zipped
+#
+# Build machine needs: Rust (https://rustup.rs) and the full "Win64 OpenSSL v3"
+# (https://slproweb.com/products/Win32OpenSSL.html). Machines that only RUN
+# netprobe.exe need nothing installed: OpenSSL and the C runtime are built in.
+
+$ErrorActionPreference = 'Stop'
+Set-Location -Path $PSScriptRoot
+
+$version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
+Write-Host "Building netprobe $version (standalone)..." -ForegroundColor Cyan
+
+Remove-Item Env:NETPROBE_DYNAMIC_OPENSSL -ErrorAction SilentlyContinue
+cargo build --release
+if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+
+$exe = 'target\release\netprobe.exe'
+
+# Check the program doesn't need any DLL that isn't part of Windows itself.
+$text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Resolve-Path $exe)))
+$extra = @('libssl-3', 'libcrypto-3', 'VCRUNTIME140', 'MSVCP140', 'api-ms-win-crt') |
+    Where-Object { $text.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+if ($extra) {
+    Write-Warning "netprobe.exe looks like it depends on: $($extra -join ', '). It may not run on a PC without them."
+} else {
+    Write-Host "OK: no OpenSSL or Visual C++ runtime DLLs needed." -ForegroundColor Green
+}
+
+$out = 'dist\netprobe'
+Remove-Item -Recurse -Force dist -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $out | Out-Null
+Copy-Item $exe, README.md, CHANGELOG.md $out
+Compress-Archive -Path $out -DestinationPath 'dist\netprobe-windows.zip' -Force
+
+& "$out\netprobe.exe" --version
+Write-Host ""
+Write-Host "Done: dist\netprobe\netprobe.exe  and  dist\netprobe-windows.zip" -ForegroundColor Green
+Write-Host "On the other PC:  .\netprobe.exe serve   then open https://localhost:9000/"

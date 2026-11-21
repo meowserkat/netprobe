@@ -1,0 +1,19 @@
+[Unit]
+Description=netprobe internal speed & packet loss test
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/netprobe serve --listen 0.0.0.0:9000 --udp 0.0.0.0:9001 --data-dir /var/lib/netprobe
+StateDirectory=netprobe
+StateDirectoryMode=0700
+Restart=on-failure
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

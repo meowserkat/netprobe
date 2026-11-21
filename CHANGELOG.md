@@ -1,0 +1,158 @@
+# Changelog
+
+All notable changes to netprobe are recorded here.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.0.11] - 2026-11-08
+
+### Changed
+- Removed the "Sign in to manage results, widgets and certificates." text from the admin sign-in page.
+
+## [0.0.10] - 2026-11-08
+
+### Changed
+- New console log format: `2026-11-08 16:27:42.622  INFO message`. 24-hour local time (the computer's own time zone) with milliseconds; no time zone shown.
+- In a terminal the timestamp is grey and the level is coloured: INFO green, WARN yellow, ERROR red. Colours are turned off automatically when output goes to a file or service log, or when `NO_COLOR` is set. Windows 10/11 consoles are switched into colour mode automatically.
+- Startup messages reworded and ordered: version, data folder (full path), generated admin password, TLS certificate and its expiry date, speed test page, admin panel, packet loss echo.
+- Problems are logged as WARN (failed saves, sign-in lockouts, unusable uploaded certificate, deleted results) and fatal startup errors as ERROR.
+- Certificate expiry is shown as a date (2029-02-10) instead of a GMT timestamp.
+- `NETPROBE_DEBUG=1` debug lines use the same format.
+
+## [0.0.9] - 2026-11-08
+
+### Changed
+- Result ID card is now a single compact row (about half the height): label, ID, link and smaller Copy link / Open buttons. On phones it wraps to two rows.
+- The card's help text ("Give this ID to your IT admin…") moved into an (i) help icon next to the label, matching the Connection Grade widget.
+- "Result not saved" message is shorter, on one line.
+
+### Fixed
+- Help tooltips no longer get cut off when placed inside a single-line label.
+
+## [0.0.8] - 2026-11-08
+
+### Fixed
+- The result ID and share link could fail to appear after a test with no explanation: if saving the result failed for any reason, the page silently showed nothing. It now shows "Result not saved" with the reason and a **Try again** button.
+
+### Changed
+- Your last result ID and link stay on the page: after a reload it shows as "Your last result" with its date. During a new test it stays visible, dimmed, as "Previous result", until the new ID replaces it.
+- Saving a result times out after 15 seconds instead of waiting indefinitely.
+- The server logs failed saves (`result: could not save result from ...`). Setting `NETPROBE_DEBUG=1` also logs connections that end with an error.
+
+## [0.0.7] - 2026-11-08
+
+### Changed
+- "Latency under load" widget renamed **Connection Grade**; the "bufferbloat grade" caption under the letter is gone.
+- The widget's explanation moved into an (i) help icon next to the title: it opens on hover or keyboard focus, and on tap on touch screens (tap elsewhere or press Esc to close). It also says what A+ and F mean.
+- The "+N ms under load" tag only appears once there's a result.
+- Admin Widgets tab lists it as "Connection grade".
+
+## [0.0.6] - 2026-11-08
+
+### Added
+- Admin sign-in page with username (`admin`) and password, replacing the admin token. Sessions use a secure, HttpOnly cookie and last 12 hours from last use; Sign out button.
+- The password is stored as a PBKDF2-SHA256 hash in `data/admin-password`. It's printed once when first created; `--admin-password` sets it; `netprobe reset-password` makes a new one. Change it from the admin page.
+- Sign-in locks for 15 minutes after 8 wrong passwords from one IP address.
+- Result IDs: every test gets an ID like `K7Q2-M9XD`, shown to the user with a link to copy.
+- Share page at `/r/<id>` with download, upload, latency (idle and under load), jitter, packet loss and timestamp. It never shows the IP address, computer name or browser.
+- Admin Results tab: all results with time, ID, computer name, IP address, every measurement and browser; search by ID, computer name or IP; detail view; summary figures; CSV export.
+- Computer name of each tester, found from their IP by reverse DNS and, failing that, a NetBIOS name query. Looked up in the background when the page loads, and cached for an hour.
+- More recorded figures: minimum and p90 ping, peak download/upload, data transferred, test duration, TLS version, browser.
+- Admin Widgets tab: show or hide each main-page widget and set the default duration and streams. Every figure is still measured and recorded when its widget is hidden.
+- Admin can generate a new self-signed certificate for chosen hostnames and IP addresses.
+- `X-Frame-Options: DENY` on all pages.
+
+### Changed
+- Results are always saved (the "Save to history" checkbox is gone), so the admin sees every test.
+- Public history no longer includes IP addresses; your own results are marked and link to their share pages.
+- Clearing the history moved to the admin page (`DELETE /api/admin/results`).
+- Admin API uses the sign-in session or HTTP Basic auth instead of a bearer token.
+- `--admin-token` is replaced by `--admin-password` (the old flag still works).
+
+### Removed
+- `data/admin-token`; it's converted into the admin password on first start.
+
+## [0.0.5] - 2026-11-08
+
+### Changed
+- OpenSSL is now linked statically, so the release binary runs on machines with nothing installed. Linux binaries depend only on the C library that's part of every system.
+- Windows builds link the C runtime statically (`.cargo/config.toml`), so the Visual C++ Redistributable isn't needed either.
+- `build.rs` now handles all OpenSSL linking and stops with a clear message if static libraries aren't found. `NETPROBE_DYNAMIC_OPENSSL=1` restores shared linking.
+- Docker runtime image no longer installs OpenSSL.
+
+### Added
+- `build-release.ps1` (Windows) and `build-release.sh` (Linux/macOS): build, check that no extra libraries are needed, and package to `dist/` under fixed names.
+- README sections on running on another machine and building a release.
+
+## [0.0.4] - 2026-11-07
+
+### Changed
+- The first-start self-signed certificate is now generated inside netprobe through the OpenSSL library, so the `openssl` command no longer has to be on PATH. On Windows this removes the PATH setup step.
+- Self-signed certificates now include Basic Constraints (CA:FALSE), Key Usage and Extended Key Usage (server authentication).
+- Requires OpenSSL 3.0 or newer.
+
+### Removed
+- PATH setup step from the Windows instructions.
+
+## [0.0.3] - 2026-11-07
+
+### Fixed
+- Builds on Windows. Unix-only file permissions and socket handles are now platform-specific.
+- Admin token is generated with OpenSSL's random generator instead of `/dev/urandom`, which Windows doesn't have.
+
+### Added
+- `build.rs` finds OpenSSL automatically: `OPENSSL_LIB_DIR`, `OPENSSL_DIR`, the standard Windows install folder (`C:\Program Files\OpenSSL-Win64`) and Homebrew on macOS.
+- Clearer startup error when the `openssl` command isn't available to create the self-signed certificate.
+- Windows build instructions in the README.
+
+### Changed
+- Releases are packaged as `netprobe.zip` with a fixed folder and file names, so each one can be unzipped over the previous version. The `data/` folder is never included.
+- Self-signed certificate hostname taken from `COMPUTERNAME`/`HOSTNAME` as well as `/etc/hostname`.
+
+## [0.0.2] - 2026-11-07
+
+### Added
+- HTTPS on port 9000 (TLS 1.2+, TLS 1.3 preferred) via the system OpenSSL library; no crate dependencies.
+- Self-signed certificate generated on first start (`openssl` CLI) when no certificate is configured.
+- `--cert` / `--key` flags to start with an existing certificate.
+- Admin page (`/admin`) protected by a bearer token (generated on first start, saved to `data/admin-token`, or set with `--admin-token`).
+- Certificate upload from the admin page: separate cert/chain and key files or one combined PEM, validated against the key and hot-swapped with no restart. Revert-to-self-signed button.
+- Plain `http://` requests to the HTTPS port are redirected to `https://`.
+- Saved test history (`data/results.jsonl`) with `GET/POST /api/results`; admin can clear it.
+- `--data-dir` (default `./data`) and `--version`.
+- New web UI drawing on several public speed tests:
+  - speedtest.net: GO button and non-linear needle gauge (0 to 10 Gbps)
+  - fast.com: large single readout, optional auto-start
+  - speedof.me: live throughput timeline with latency samples
+  - Cloudflare: latency under load, bufferbloat grade, "good enough for" ratings, idle latency histogram
+  - testmy.net: shared history table, "only my IP" filter, latest-vs-average comparison, CSV export
+  - Mbps / MB/s unit toggle; settings remembered per browser.
+
+### Changed
+- Default ports: HTTPS 9000/tcp (was HTTP 8080), UDP echo 9001/udp (was 8081); `--http` replaced by `--listen`.
+- `netprobe client` defaults to port 9001.
+- Browser streams capped at 5 (was up to 16). Browsers allow only 6 connections per server, so higher values left latency probes queued behind transfers and reported false bufferbloat.
+- Docker image now Debian-based with libssl and a `/data` volume; systemd unit uses `StateDirectory=netprobe`.
+
+## [0.0.1] - 2026-11-07
+
+### Added
+- Std-only Rust server: web UI and HTTP speed-test endpoints (`/download`, `/upload`, `/ping`, `/api/info`, `/healthz`).
+- Browser tests: idle latency/jitter, multi-stream download and upload, loaded latency, HTTP probe loss.
+- UDP echo responder and `netprobe client` for true packet loss with upstream/downstream split, RTT percentiles, jitter, reordering and duplicates.
+- `Expect: 100-continue` support for uploads.
+- Dockerfile, systemd unit, README.
+
+[Unreleased]: https://example.invalid/netprobe/compare/v0.0.11...HEAD
+[0.0.11]: https://example.invalid/netprobe/compare/v0.0.10...v0.0.11
+[0.0.10]: https://example.invalid/netprobe/compare/v0.0.9...v0.0.10
+[0.0.9]: https://example.invalid/netprobe/compare/v0.0.8...v0.0.9
+[0.0.8]: https://example.invalid/netprobe/compare/v0.0.7...v0.0.8
+[0.0.7]: https://example.invalid/netprobe/compare/v0.0.6...v0.0.7
+[0.0.6]: https://example.invalid/netprobe/compare/v0.0.5...v0.0.6
+[0.0.5]: https://example.invalid/netprobe/compare/v0.0.4...v0.0.5
+[0.0.4]: https://example.invalid/netprobe/compare/v0.0.3...v0.0.4
+[0.0.3]: https://example.invalid/netprobe/compare/v0.0.2...v0.0.3
+[0.0.2]: https://example.invalid/netprobe/compare/v0.0.1...v0.0.2
+[0.0.1]: https://example.invalid/netprobe/releases/tag/v0.0.1
