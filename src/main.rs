@@ -11,9 +11,12 @@ mod auth;
 mod certs;
 mod hostname;
 mod http;
+mod limits;
 mod store;
 mod tls;
 mod udp;
+#[cfg(windows)]
+mod winacl;
 
 use std::env;
 use std::path::PathBuf;
@@ -160,6 +163,7 @@ fn serve(args: &[String]) {
     let shown = shown.display().to_string();
     info!("data folder: {}", shown.strip_prefix(r"\\?\").unwrap_or(&shown));
     let paths = certs::Paths { dir: data_dir };
+    certs::restrict_existing(&paths);
 
     let pw_flag = opt(args, "--admin-password").or_else(|| opt(args, "--admin-token"));
     let (hash, origin) = auth::init_password(&paths, pw_flag).unwrap_or_else(|e| die(format!("admin password: {e}")));
@@ -186,6 +190,8 @@ fn serve(args: &[String]) {
         results: store::Results::new(),
         settings: store::SettingsStore(std::sync::RwLock::new(settings)),
         resolver: hostname::Resolver::new(),
+        conns: limits::Connections::new(),
+        saves: limits::Rate::new(),
         max_download: max_mb * 1024 * 1024,
         udp_port,
     });

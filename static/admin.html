@@ -295,7 +295,8 @@ let qt; $('q').oninput = () => { clearTimeout(qt); qt = setTimeout(renderResults
 $('refresh').onclick = loadResults;
 $('csv').onclick = () => {
   const cols = ['id', 'ts', 'time_utc', 'netbios', 'host', 'ip', 'down', 'up', 'down_peak', 'up_peak', 'ping', 'ping_min', 'ping_p90', 'jitter', 'loss', 'down_lat', 'up_lat', 'down_mb', 'up_mb', 'streams', 'dur', 'tls', 'ua'];
-  const cell = v => { v = v == null ? '' : String(v); return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  // Text starting with = + - @ would run as a formula in Excel; a leading ' keeps it as text.
+  const cell = v => { v = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? "'" + v : v == null ? '' : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const q = $('q').value.trim(), rows = all.filter(r => matches(r, q));
   const lines = rows.map(r => cols.map(c => cell(c === 'id' ? dispId(r.id) : c === 'time_utc' ? new Date(r.ts * 1000).toISOString() : r[c])).join(','));
   const a = document.createElement('a');

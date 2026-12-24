@@ -44,16 +44,32 @@ impl Paths {
     }
 }
 
-/// Make a file readable by its owner only. On Windows, files in the user's
-/// profile or a service's data folder already inherit owner-only ACLs.
+/// Make a file readable by its owner only. On Windows that means the account
+/// netprobe runs as, plus SYSTEM and Administrators; a file in a folder such as
+/// C:\netprobe would otherwise be readable by every user of the PC.
 #[cfg(unix)]
-fn restrict(path: &Path) -> io::Result<()> {
+pub fn restrict(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
-#[cfg(not(unix))]
-fn restrict(_path: &Path) -> io::Result<()> {
+#[cfg(windows)]
+pub fn restrict(path: &Path) -> io::Result<()> {
+    crate::winacl::restrict(path)
+}
+#[cfg(not(any(unix, windows)))]
+pub fn restrict(_path: &Path) -> io::Result<()> {
     Ok(())
+}
+
+/// Tighten private files written by versions that didn't (0.0.12 and earlier).
+pub fn restrict_existing(p: &Paths) {
+    for f in [p.password(), p.token(), p.key(), p.ss_key(), p.results()] {
+        if f.exists() {
+            if let Err(e) = restrict(&f) {
+                warn!("could not make {} private: {e}", f.display());
+            }
+        }
+    }
 }
 
 pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -65,8 +81,12 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         opts.mode(0o600);
     }
     let mut f = opts.open(path)?;
-    io::Write::write_all(&mut f, data)?;
-    restrict(path)
+    // Before the contents go in, so they are never readable by others.
+    if let Err(e) = restrict(path) {
+        // For example a FAT drive or network share without permissions.
+        warn!("could not make {} private: {e}", path.display());
+    }
+    io::Write::write_all(&mut f, data)
 }
 
 pub fn hostname() -> String {

@@ -190,6 +190,9 @@ pub const PUBLIC_FIELDS: &[&str] =
 
 // ---------------------------------------------------------------- results
 
+/// Stop saving at this size (tens of thousands of results), so the disk can't be filled.
+const MAX_RESULTS_FILE: u64 = 32 * 1024 * 1024;
+
 pub struct Results {
     lock: Mutex<()>,
 }
@@ -201,7 +204,18 @@ impl Results {
 
     pub fn append(&self, p: &Paths, line: &str) -> io::Result<()> {
         let _g = self.lock.lock().unwrap();
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(p.results())?;
+        let path = p.results();
+        let mut f = match fs::metadata(&path) {
+            Ok(m) if m.len() >= MAX_RESULTS_FILE => {
+                return Err(io::Error::other("result storage is full; an admin can export and clear the results"));
+            }
+            Ok(_) => fs::OpenOptions::new().append(true).open(&path)?,
+            Err(_) => {
+                // Holds IP addresses and computer names, so create it private.
+                crate::certs::write_private(&path, b"")?;
+                fs::OpenOptions::new().append(true).open(&path)?
+            }
+        };
         f.write_all(line.as_bytes())?;
         f.write_all(b"\n")
     }

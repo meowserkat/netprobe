@@ -60,10 +60,14 @@ impl Resolver {
             c.insert(ip, Entry::Pending);
         }
         let me = self.clone();
-        std::thread::spawn(move || {
+        let started = std::thread::Builder::new().spawn(move || {
             let names = lookup(ip);
             me.cache.lock().unwrap().insert(ip, Entry::Done(names, Instant::now()));
         });
+        if started.is_err() {
+            // Out of threads: forget the attempt so a later visit can retry.
+            self.cache.lock().unwrap().remove(&ip);
+        }
     }
 
     /// Cached names, waiting up to `wait` for a lookup that's still running.

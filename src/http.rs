@@ -21,11 +21,15 @@
 //!   POST /api/admin/password
 //!   GET|POST|DELETE /api/admin/cert,  POST /api/admin/cert/selfsigned
 //!
+//! Requests that change something are refused when they come from another web
+//! site or app (see `same_origin`).
+//!
 //! Plain-HTTP requests that arrive on the HTTPS port are redirected to https://.
 
 use crate::auth::{self, Auth, LoginError};
 use crate::certs::{self, Paths};
 use crate::hostname::Resolver;
+use crate::limits::{client_key, Connections, Rate};
 use crate::store::{self, json_str, Results, Settings, SettingsStore, Val};
 use crate::tls::Acceptor;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -41,6 +45,9 @@ const UI_CSS: &str = include_str!("../static/ui.css");
 const CHARTS_JS: &str = include_str!("../static/charts.js");
 const CHUNK: usize = 256 * 1024;
 const MAX_HEADER: usize = 16 * 1024;
+/// Time allowed for the rest of a request's headers once the first byte is in.
+const HEADER_TIME: Duration = Duration::from_secs(20);
+const MAX_CHUNK_LINE: usize = 1024;
 const MAX_FORM: u64 = 64 * 1024;
 const MAX_CERT_UPLOAD: u64 = 1024 * 1024;
 const PUBLIC_HISTORY: usize = 200;
@@ -54,6 +61,8 @@ pub struct State {
     pub results: Results,
     pub settings: SettingsStore,
     pub resolver: Arc<Resolver>,
+    pub conns: Arc<Connections>,
+    pub saves: Rate,
     pub max_download: u64,
     pub udp_port: u16,
 }
@@ -76,21 +85,33 @@ fn payload() -> &'static [u8] {
 
 pub fn serve(listener: TcpListener, port: u16, state: Arc<State>) {
     payload();
-    for tcp in listener.incoming().flatten() {
+    for tcp in listener.incoming() {
+        let Ok(tcp) = tcp else {
+            // Usually out of file handles; wait instead of spinning on the error.
+            std::thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        let peer = tcp.peer_addr().map(|a| a.ip().to_canonical()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
+        let Some(slot) = state.conns.open(peer) else { continue };
         let state = state.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = connection(tcp, state, port) {
+        // thread::spawn would panic, and end netprobe, if the OS is out of threads.
+        let started = std::thread::Builder::new().spawn(move || {
+            let _slot = slot;
+            if let Err(e) = connection(tcp, peer, state, port) {
                 debug!("connection ended: {e}");
             }
         });
+        if let Err(e) = started {
+            debug!("connection from {peer} dropped: {e}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }
 
-fn connection(tcp: TcpStream, state: Arc<State>, port: u16) -> io::Result<()> {
+fn connection(tcp: TcpStream, peer: IpAddr, state: Arc<State>, port: u16) -> io::Result<()> {
     tcp.set_nodelay(true)?;
     tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
-    let peer = tcp.peer_addr().map(|a| a.ip().to_canonical()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
 
     // TLS records start with 0x16; an ASCII letter means plain HTTP on the HTTPS port.
     let mut first = [0u8; 1];
@@ -127,6 +148,8 @@ struct Request {
     target: String,
     query: String,
     host: String,
+    origin: Option<String>,
+    fetch_site: Option<String>,
     auth: String,
     cookie: String,
     user_agent: String,
@@ -145,16 +168,54 @@ impl Request {
             .map(|(_, v)| v)
             .unwrap_or("")
     }
+    /// False when a browser says the request was made by a different site, or by
+    /// another app on this host: cookies are shared between a host's ports, so
+    /// SameSite alone doesn't stop those. Tools like curl send neither header.
+    fn same_origin(&self) -> bool {
+        match (&self.fetch_site, &self.origin) {
+            (Some(site), _) => site == "same-origin" || site == "none",
+            (None, Some(o)) => o.split_once("://").is_some_and(|(_, host)| host.eq_ignore_ascii_case(&self.host)),
+            (None, None) => true,
+        }
+    }
     fn has_body(&self) -> bool {
         self.chunked || self.content_length.is_some_and(|n| n > 0)
     }
 }
 
+/// Like `BufRead::read_line`, but fails past `max` bytes or `until` instead of
+/// letting the sender grow the line without end.
+fn read_line<R: BufRead>(r: &mut R, line: &mut String, max: usize, until: Instant) -> io::Result<usize> {
+    let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+    let mut out = Vec::new();
+    loop {
+        let buf = r.fill_buf()?;
+        let end = buf.iter().position(|&b| b == b'\n');
+        let n = end.map_or(buf.len(), |i| i + 1);
+        if out.len() + n > max {
+            return Err(bad("line too long"));
+        }
+        out.extend_from_slice(&buf[..n]);
+        r.consume(n);
+        if n == 0 || end.is_some() {
+            break;
+        }
+        if Instant::now() > until {
+            return Err(bad("request too slow"));
+        }
+    }
+    line.push_str(std::str::from_utf8(&out).map_err(|_| bad("not UTF-8"))?);
+    Ok(out.len())
+}
+
 fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
-    let mut line = String::new();
-    if r.read_line(&mut line)? == 0 {
+    // Wait for the first byte: an idle keep-alive connection isn't a slow one.
+    if r.fill_buf()?.is_empty() {
         return Ok(None);
     }
+    let until = Instant::now() + HEADER_TIME;
+    let mut line = String::new();
+    read_line(r, &mut line, MAX_HEADER, until)?;
     let mut total = line.len();
     let mut parts = line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
@@ -170,6 +231,8 @@ fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
         target,
         query,
         host: String::new(),
+        origin: None,
+        fetch_site: None,
         auth: String::new(),
         cookie: String::new(),
         user_agent: String::new(),
@@ -180,9 +243,9 @@ fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
     };
     loop {
         line.clear();
-        let n = r.read_line(&mut line)?;
+        let n = read_line(r, &mut line, MAX_HEADER - total, until)?;
         total += n;
-        if n == 0 || total > MAX_HEADER {
+        if n == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "bad headers"));
         }
         let l = line.trim_end();
@@ -193,10 +256,14 @@ fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
             let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
             match k.as_str() {
                 "host" => req.host = v.to_string(),
+                "origin" => req.origin = Some(v.to_string()),
+                "sec-fetch-site" => req.fetch_site = Some(v.to_ascii_lowercase()),
                 "authorization" => req.auth = v.to_string(),
                 "cookie" => req.cookie = v.to_string(),
                 "user-agent" => req.user_agent = v.chars().take(300).collect(),
-                "content-length" => req.content_length = v.parse().ok(),
+                "content-length" => {
+                    req.content_length = Some(v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad content length"))?)
+                }
                 "transfer-encoding" => req.chunked = v.to_ascii_lowercase().contains("chunked"),
                 "expect" => req.expect_continue = v.eq_ignore_ascii_case("100-continue"),
                 "connection" => {
@@ -235,23 +302,26 @@ fn read_body<R: BufRead>(r: &mut R, req: &Request, limit: u64, mut sink: impl Fn
         let mut line = String::new();
         loop {
             line.clear();
-            r.read_line(&mut line)?;
+            read_line(r, &mut line, MAX_CHUNK_LINE, Instant::now() + HEADER_TIME)?;
             let size = u64::from_str_radix(line.trim().split(';').next().unwrap_or("0"), 16)
                 .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
             if size == 0 {
+                // Trailers, up to an empty line.
+                let (mut left, until) = (MAX_HEADER, Instant::now() + HEADER_TIME);
                 loop {
                     line.clear();
-                    if r.read_line(&mut line)? == 0 || line.trim().is_empty() {
+                    left -= read_line(r, &mut line, left, until)?;
+                    if line.trim().is_empty() {
                         return Ok(total);
                     }
                 }
             }
-            if total + size > limit {
+            if size > limit - total {
                 return Err(too_big());
             }
             copy(r, size, &mut total)?;
             line.clear();
-            r.read_line(&mut line)?;
+            read_line(r, &mut line, MAX_CHUNK_LINE, Instant::now() + HEADER_TIME)?;
         }
     }
     let len = req.content_length.unwrap_or(0);
@@ -321,9 +391,6 @@ fn head<W: Write>(w: &mut W, status: &str, ctype: &str, len: u64, keep: bool, ex
          Cache-Control: no-store, no-cache, must-revalidate\r\n\
          X-Content-Type-Options: nosniff\r\n\
          Referrer-Policy: no-referrer\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n\
-         Access-Control-Allow-Headers: *\r\n\
          {extra}\
          Connection: {}\r\n\r\n",
         if keep { "keep-alive" } else { "close" }
@@ -433,6 +500,10 @@ fn save_result(state: &State, req: &Request, peer: IpAddr, proto: &str) -> io::R
     Ok(format!("{{\"id\":{},\"url\":{}}}", json_str(&d), json_str(&format!("/r/{d}"))))
 }
 
+fn locked_msg(secs: u64) -> String {
+    format!("Too many failed attempts. Try again in {} minute(s).", secs.div_ceil(60))
+}
+
 fn obj_json(o: &[(String, Val)]) -> String {
     format!("{{{}}}", o.iter().map(|(k, v)| format!("{}:{}", json_str(k), v.to_json())).collect::<Vec<_>>().join(","))
 }
@@ -444,6 +515,7 @@ fn public_result(o: &[(String, Val)], extra: &[(&str, String)]) -> String {
 fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) -> io::Result<()> {
     let mut r = BufReader::with_capacity(CHUNK, stream);
     let ip = peer.to_string();
+    let client = client_key(peer);
     while let Some(req) = read_request(&mut r)? {
         let keep = req.keep_alive;
         if req.expect_continue {
@@ -451,11 +523,18 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
         }
         let m = req.method.as_str();
         let path = req.path.as_str();
+        let changes = m != "GET" && (path.starts_with("/api/admin/") || path == "/api/results");
+        let foreign = changes && !req.same_origin();
         let is_admin_api = path.starts_with("/api/admin/") && path != "/api/admin/login";
         let session_ok = state.auth.session_valid(req.session());
-        let admin_ok = session_ok || (is_admin_api && !req.auth.is_empty() && state.auth.check_basic(&ip, &req.auth));
+        let admin_ok = session_ok || (is_admin_api && !foreign && !req.auth.is_empty() && state.auth.check_basic(&client, &req.auth));
 
         match (m, path) {
+            _ if foreign => {
+                warn!("refused {m} {} from {ip}: sent by another web site or app", path.escape_debug());
+                json_err(r.get_mut(), "403 Forbidden", "Requests from other web sites or apps are not allowed.", false)?;
+                break;
+            }
             ("OPTIONS", _) => respond(r.get_mut(), "204 No Content", "text/plain", b"", keep)?,
 
             // ---- pages ----
@@ -512,11 +591,15 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 if req.has_body() {
                     read_body(&mut r, &req, MAX_FORM, |_| {})?;
                 }
-                match save_result(state, &req, peer, proto) {
-                    Ok(body) => json(r.get_mut(), "201 Created", &body, keep)?,
-                    Err(e) => {
-                        warn!("could not save result from {ip}: {e}");
-                        json_err(r.get_mut(), "500 Internal Server Error", &format!("could not save: {e}"), keep)?
+                if !state.saves.allow(peer) {
+                    json_err(r.get_mut(), "429 Too Many Requests", "too many results from this address; wait a few minutes", keep)?
+                } else {
+                    match save_result(state, &req, peer, proto) {
+                        Ok(body) => json(r.get_mut(), "201 Created", &body, keep)?,
+                        Err(e) => {
+                            warn!("could not save result from {ip}: {e}");
+                            json_err(r.get_mut(), "500 Internal Server Error", &format!("could not save: {e}"), keep)?
+                        }
                     }
                 }
             }
@@ -559,7 +642,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             // ---- admin: sign in / out ----
             ("POST", "/api/admin/login") => {
                 let f = read_form(&mut r, &req)?;
-                match state.auth.login(&ip, field(&f, "username").trim(), field(&f, "password")) {
+                match state.auth.login(&client, field(&f, "username").trim(), field(&f, "password")) {
                     Ok(tok) => {
                         info!("admin signed in from {ip}");
                         let cookie = format!("Set-Cookie: {COOKIE}={tok}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200\r\n");
@@ -568,8 +651,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                     Err(LoginError::Wrong) => json_err(r.get_mut(), "401 Unauthorized", "Wrong username or password.", keep)?,
                     Err(LoginError::Locked(s)) => {
                         warn!("admin sign-in locked for {ip} after repeated wrong passwords");
-                        let msg = format!("Too many failed attempts. Try again in {} minute(s).", s.div_ceil(60));
-                        json_err(r.get_mut(), "429 Too Many Requests", &msg, keep)?
+                        json_err(r.get_mut(), "429 Too Many Requests", &locked_msg(s), keep)?
                     }
                 }
             }
@@ -623,17 +705,19 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             ("POST", "/api/admin/password") => {
                 let f = read_form(&mut r, &req)?;
                 let (cur, new) = (field(&f, "current"), field(&f, "new"));
-                if !state.auth.check(auth::USER, cur) {
-                    json_err(r.get_mut(), "403 Forbidden", "Current password is wrong.", keep)?
-                } else if new.chars().count() < auth::MIN_PASSWORD {
+                if new.chars().count() < auth::MIN_PASSWORD {
                     json_err(r.get_mut(), "400 Bad Request", &format!("New password must be at least {} characters.", auth::MIN_PASSWORD), keep)?
                 } else {
-                    match state.auth.change_password(&state.paths, req.session(), new) {
-                        Ok(()) => {
-                            info!("admin password changed from {ip}");
-                            json(r.get_mut(), "200 OK", "{\"ok\":true}", keep)?
-                        }
-                        Err(e) => json_err(r.get_mut(), "500 Internal Server Error", &e.to_string(), keep)?,
+                    match state.auth.verify(&client, auth::USER, cur) {
+                        Err(LoginError::Wrong) => json_err(r.get_mut(), "403 Forbidden", "Current password is wrong.", keep)?,
+                        Err(LoginError::Locked(s)) => json_err(r.get_mut(), "429 Too Many Requests", &locked_msg(s), keep)?,
+                        Ok(()) => match state.auth.change_password(&state.paths, req.session(), new) {
+                            Ok(()) => {
+                                info!("admin password changed from {ip}");
+                                json(r.get_mut(), "200 OK", "{\"ok\":true}", keep)?
+                            }
+                            Err(e) => json_err(r.get_mut(), "500 Internal Server Error", &e.to_string(), keep)?,
+                        },
                     }
                 }
             }
@@ -705,5 +789,32 @@ mod tests {
         assert_eq!(field(&f, "password"), "a+b c%");
         assert_eq!(url_decode("100%"), "100%");
         assert_eq!(url_decode("%4"), "%4");
+    }
+
+    fn parse(s: &str) -> io::Result<Option<Request>> {
+        read_request(&mut s.as_bytes())
+    }
+
+    #[test]
+    fn oversized_input_is_refused() {
+        assert!(parse(&format!("GET / HTTP/1.1\r\nX: {}", "a".repeat(MAX_HEADER))).is_err());
+        assert!(parse(&format!("GET / HTTP/1.1\r\n{}\r\n", "X: aaaaaaaa\r\n".repeat(2000))).is_err());
+        assert!(parse("POST / HTTP/1.1\r\nContent-Length: 5x\r\n\r\n").is_err());
+        let body = |b: &str, limit| {
+            let req = parse("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap().unwrap();
+            read_body(&mut b.as_bytes(), &req, limit, |_| {})
+        };
+        assert_eq!(body("3\r\nabc\r\n2\r\nde\r\n0\r\nT: x\r\n\r\n", 5).unwrap(), 5);
+        assert!(body("3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n", 5).is_err());
+        // Used to overflow and pass the limit.
+        let e = body("1\r\na\r\nffffffffffffffff\r\naaaa", 5).unwrap_err();
+        assert_eq!(e.to_string(), "body too large");
+    }
+
+    #[test]
+    fn origin_check() {
+        let ok = |h: &str| parse(&format!("POST / HTTP/1.1\r\nHost: pc:9000\r\n{h}\r\n")).unwrap().unwrap().same_origin();
+        assert!(ok("") && ok("Origin: https://pc:9000\r\n") && ok("Sec-Fetch-Site: same-origin\r\n"));
+        assert!(!ok("Origin: https://pc:8443\r\n") && !ok("Origin: null\r\n") && !ok("Sec-Fetch-Site: same-site\r\n"));
     }
 }

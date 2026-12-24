@@ -7,12 +7,16 @@
 //!   16..24 client send timestamp (u64 ns since client start)
 //!   24..28 server: packets received for this session so far (u32)
 //!
+//! Clients always send 0 in bytes 24..28 and the server's count is never 0, so
+//! the server can tell probes from replies. It ignores replies: otherwise one
+//! packet with a forged sender could make servers echo to each other forever.
+//!
 //! Because the server reports how many probes it received, the client can
 //! split loss into upstream (client→server) and downstream (server→client).
 
 use std::collections::HashMap;
 use std::io;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,34 +24,57 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAGIC: &[u8; 4] = b"NPRB";
 const HDR: usize = 28;
 const QUERY: u32 = u32::MAX;
+/// Client runs tracked at once, and how long an idle one is remembered.
+const MAX_SESSIONS: usize = 100_000;
+const SESSION_IDLE: Duration = Duration::from_secs(120);
+
+struct Echo {
+    sessions: HashMap<(SocketAddr, u64), (u32, Instant)>,
+    pruned: Instant,
+}
+
+impl Echo {
+    fn new() -> Echo {
+        Echo { sessions: HashMap::new(), pruned: Instant::now() }
+    }
+
+    /// Fill in the count for a probe. False means the packet gets no answer.
+    fn handle(&mut self, pkt: &mut [u8], peer: SocketAddr, now: Instant) -> bool {
+        if pkt.len() < HDR || &pkt[0..4] != MAGIC || pkt[24..28] != [0; 4] {
+            return false;
+        }
+        let sid = u64::from_be_bytes(pkt[4..12].try_into().unwrap());
+        let seq = u32::from_be_bytes(pkt[12..16].try_into().unwrap());
+        // Drop old runs every so often, or every second while the table is full.
+        let every = if self.sessions.len() >= MAX_SESSIONS { 1 } else { 30 };
+        if now.duration_since(self.pruned) >= Duration::from_secs(every) {
+            self.pruned = now;
+            self.sessions.retain(|_, (_, seen)| now.duration_since(*seen) < SESSION_IDLE);
+        }
+        let key = (peer, sid);
+        if seq == QUERY {
+            // A run the server never heard from has nothing to report.
+            let Some((count, _)) = self.sessions.get(&key) else { return false };
+            pkt[24..28].copy_from_slice(&count.to_be_bytes());
+            return true;
+        }
+        if self.sessions.len() >= MAX_SESSIONS && !self.sessions.contains_key(&key) {
+            return false;
+        }
+        let entry = self.sessions.entry(key).or_insert((0, now));
+        *entry = (entry.0.saturating_add(1), now);
+        pkt[24..28].copy_from_slice(&entry.0.to_be_bytes());
+        true
+    }
+}
 
 pub fn serve(sock: UdpSocket) {
-    let mut sessions: HashMap<(std::net::SocketAddr, u64), (u32, Instant)> = HashMap::new();
+    let mut echo = Echo::new();
     let mut buf = [0u8; 65535];
-    let mut since_prune = 0u32;
     loop {
-        let (n, peer) = match sock.recv_from(&mut buf) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-        if n < HDR || &buf[0..4] != MAGIC {
-            continue;
-        }
-        let sid = u64::from_be_bytes(buf[4..12].try_into().unwrap());
-        let seq = u32::from_be_bytes(buf[12..16].try_into().unwrap());
-        let now = Instant::now();
-        let entry = sessions.entry((peer, sid)).or_insert((0, now));
-        if seq != QUERY {
-            entry.0 = entry.0.saturating_add(1);
-        }
-        entry.1 = now;
-        buf[24..28].copy_from_slice(&entry.0.to_be_bytes());
-        let _ = sock.send_to(&buf[..n], peer);
-
-        since_prune += 1;
-        if since_prune >= 10_000 {
-            since_prune = 0;
-            sessions.retain(|_, (_, seen)| now.duration_since(*seen) < Duration::from_secs(120));
+        let Ok((n, peer)) = sock.recv_from(&mut buf) else { continue };
+        if echo.handle(&mut buf[..n], peer, Instant::now()) {
+            let _ = sock.send_to(&buf[..n], peer);
         }
     }
 }
@@ -200,4 +227,25 @@ pub fn client(target: &str, cfg: ClientConfig) -> io::Result<()> {
         println!("  Jitter (mean Δ)     {:.3} ms", jitter);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_probes_but_never_replies() {
+        let (mut e, peer, now) = (Echo::new(), "10.0.0.1:9001".parse().unwrap(), Instant::now());
+        let mut p = [0u8; HDR];
+        encode(&mut p, 7, QUERY, 0);
+        assert!(!e.handle(&mut p, peer, now)); // nothing received yet
+        encode(&mut p, 7, 0, 0);
+        assert!(e.handle(&mut p, peer, now));
+        assert_eq!(p[24..28], 1u32.to_be_bytes());
+        assert!(!e.handle(&mut p, peer, now)); // our own reply, bounced back
+        encode(&mut p, 7, QUERY, 0);
+        assert!(e.handle(&mut p, peer, now));
+        assert_eq!(p[24..28], 1u32.to_be_bytes());
+        assert!(!e.handle(&mut p, peer, now));
+    }
 }

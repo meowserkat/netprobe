@@ -159,7 +159,10 @@ The output shows upstream and downstream loss separately, plus duplicates, reord
 - **Firewall:** open 9000/tcp and 9001/udp.
 - **Browser streams** are capped at 5. Browsers allow only 6 connections per server, and one is kept free so latency can be measured during the transfer.
 - **Computer-name lookups** need the server to reach the testers on UDP 137 (NetBIOS) or a DNS server with reverse (PTR) records.
-- **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address. Sessions last 12 hours from last use.
+- **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address (for IPv6, the same /64 network). Sessions last 12 hours from last use.
+- **Limits:** 1,024 open connections in total and 128 per address (a browser uses up to 6), and 60 saved results per address in 10 minutes. Behind a reverse proxy or NAT, everyone counts as one address. Saving stops when `data/results.jsonl` reaches 32 MB; export and clear the results to continue.
+- **File permissions:** the password file, private keys and results are readable only by the account that runs netprobe (on Windows also SYSTEM and Administrators). On Windows, also keep `netprobe.exe` in a folder that other users can't change, such as one inside your user profile.
+- **Reverse proxy:** pass the original `Host` header on, so older browsers aren't refused when they sign in.
 - **Internal use only:** anyone who can reach the server can pull gigabytes of data. Don't expose it to the internet.
 
 ## API

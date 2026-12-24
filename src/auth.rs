@@ -119,57 +119,51 @@ impl Auth {
         Auth { hash: RwLock::new(hash), sessions: Mutex::new(HashMap::new()), fails: Mutex::new(HashMap::new()) }
     }
 
-    pub fn check(&self, user: &str, pw: &str) -> bool {
+    fn check(&self, user: &str, pw: &str) -> bool {
         let user_ok = ct_eq(user.as_bytes(), USER.as_bytes());
         let pw_ok = verify_password(pw, &self.hash.read().unwrap());
         user_ok & pw_ok
     }
 
-    fn locked_for(&self, ip: &str) -> Option<u64> {
-        let mut f = self.fails.lock().unwrap();
-        match f.get(ip) {
-            Some((n, since)) if *n >= MAX_FAILS => {
-                let el = since.elapsed();
-                if el < LOCKOUT {
-                    Some((LOCKOUT - el).as_secs() + 1)
-                } else {
-                    f.remove(ip);
-                    None
-                }
+    /// Check a password for a client, counting failures towards the lockout.
+    ///
+    /// One check runs at a time: guesses sent in parallel would otherwise all be
+    /// checked before the first failure is counted. It also keeps a flood of
+    /// guesses from using more than one CPU core.
+    pub fn verify(&self, client: &str, user: &str, pw: &str) -> Result<(), LoginError> {
+        let mut fails = self.fails.lock().unwrap();
+        fails.retain(|_, (_, since)| since.elapsed() < LOCKOUT);
+        if let Some((n, since)) = fails.get(client) {
+            if *n >= MAX_FAILS {
+                return Err(LoginError::Locked(LOCKOUT.saturating_sub(since.elapsed()).as_secs() + 1));
             }
-            _ => None,
         }
+        if self.check(user, pw) {
+            fails.remove(client);
+            return Ok(());
+        }
+        let e = fails.entry(client.to_string()).or_insert((0, Instant::now()));
+        e.0 += 1;
+        if e.0 >= MAX_FAILS {
+            e.1 = Instant::now();
+            return Err(LoginError::Locked(LOCKOUT.as_secs()));
+        }
+        Err(LoginError::Wrong)
     }
 
-    /// Check credentials for a client IP; returns a new session token on success.
-    pub fn login(&self, ip: &str, user: &str, pw: &str) -> Result<String, LoginError> {
-        if let Some(s) = self.locked_for(ip) {
-            return Err(LoginError::Locked(s));
-        }
-        if !self.check(user, pw) {
-            let mut f = self.fails.lock().unwrap();
-            let e = f.entry(ip.to_string()).or_insert((0, Instant::now()));
-            if e.1.elapsed() > LOCKOUT {
-                *e = (0, Instant::now());
-            }
-            e.0 += 1;
-            if e.0 >= MAX_FAILS {
-                e.1 = Instant::now();
-                return Err(LoginError::Locked(LOCKOUT.as_secs()));
-            }
-            return Err(LoginError::Wrong);
-        }
-        self.fails.lock().unwrap().remove(ip);
+    /// Check credentials for a client; returns a new session token on success.
+    pub fn login(&self, client: &str, user: &str, pw: &str) -> Result<String, LoginError> {
+        self.verify(client, user, pw)?;
         self.new_session()
     }
 
     /// Basic-auth style check for API clients (curl), with the same lockout.
-    pub fn check_basic(&self, ip: &str, header: &str) -> bool {
+    pub fn check_basic(&self, client: &str, header: &str) -> bool {
         let Some(enc) = header.strip_prefix("Basic ") else { return false };
         let Some(dec) = b64decode(enc.trim()) else { return false };
         let Ok(s) = String::from_utf8(dec) else { return false };
         let Some((u, p)) = s.split_once(':') else { return false };
-        self.login(ip, u, p).map(|t| self.logout(&t)).is_ok()
+        self.verify(client, u, p).is_ok()
     }
 
     fn new_session(&self) -> Result<String, LoginError> {
@@ -270,5 +264,17 @@ mod tests {
         assert!(matches!(a.login("1.2.3.4", "admin", "no"), Err(LoginError::Locked(_))));
         assert!(matches!(a.login("1.2.3.4", "admin", "pw123456"), Err(LoginError::Locked(_))));
         assert!(a.login("5.6.7.8", "admin", "pw123456").is_ok());
+    }
+
+    #[test]
+    fn lockout_holds_for_parallel_guesses() {
+        let a = Auth::new(hash_password("pw123456").unwrap());
+        std::thread::scope(|s| {
+            for _ in 0..40 {
+                s.spawn(|| a.login("1.2.3.4", "admin", "no").is_ok());
+            }
+        });
+        assert_eq!(a.fails.lock().unwrap()["1.2.3.4"].0, MAX_FAILS);
+        assert!(matches!(a.login("1.2.3.4", "admin", "pw123456"), Err(LoginError::Locked(_))));
     }
 }

@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.13] - 2026-12-24
+
+### Security
+- Nobody can crash netprobe or use up its memory without signing in any more. Connections are limited to 1,024 in total and 128 per address, running out of threads no longer ends the program, and headers and form bodies are limited while they are being read.
+- One UDP packet with a forged sender can no longer make the packet loss echo answer itself, or another netprobe server, forever. The echo also remembers at most 100,000 test runs at a time. Older `netprobe client` versions keep working.
+- Requests that change something are refused when a browser sends them from another web site, or from another app on the same host. Before, another app on the same host could replace the certificate while you were signed in.
+- The sign-in lockout now holds when many passwords are tried at the same moment, and it also covers the current password on the Account tab. IPv6 addresses are counted per /64 network.
+- The admin CSV export no longer lets a visitor's browser name run as a formula in Excel.
+- On Windows, the password file, private keys and saved results can be opened only by the account that runs netprobe, SYSTEM and Administrators. Existing files are corrected at the next start. On Linux, saved results are now private too.
+
+### Changed
+- Each address can save up to 60 results in 10 minutes, and saving stops when `results.jsonl` reaches 32 MB (tens of thousands of results). Export and clear the results to continue.
+- Web pages on other sites can no longer read netprobe's API from a visitor's browser. Scripts and tools such as curl are not affected.
+
 ## [0.0.12] - 2026-12-24
 
 ### Changed
