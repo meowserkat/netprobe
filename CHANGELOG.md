@@ -5,6 +5,26 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.12] - 2026-12-24
+
+### Changed
+- New look on every page (speed test, shared result, admin and sign-in), in light and dark modes. The card layout follows Board UI and the charts follow Evil Charts. Both looks are recreated in plain CSS and JavaScript, so there is still nothing extra to install and nothing is loaded from the internet.
+- The gauge and the live chart sit side by side, with the test options under the gauge. The gauge has a glowing arc that moves smoothly.
+- The live chart shows latency in its own panel under the speed, instead of as dots on a second scale. It now includes idle pings, so you can see latency rise when the test starts.
+- Point at a chart, tap it or use the arrow keys to read exact values.
+- Download, Upload, Ping, Jitter and Probe loss each have a small chart of the current test. Lost probes show in red.
+- The latency distribution marks the median.
+- The packet loss explanation moved behind an (i) icon.
+- Styles and charts shared by all pages are now served from `/ui.css` and `/charts.js`.
+
+### Added
+- Admin Results tab: a chart of the latest 60 tests with the computer name for each, and small trend charts under the median figures.
+
+### Fixed
+- Charts redraw when the computer switches between light and dark mode.
+- Help text no longer runs off the side of the screen on phones.
+- A change of less than half a percent in History shows as 0% instead of a red -0%.
+
 ## [0.0.11] - 2026-11-08
 
 ### Changed

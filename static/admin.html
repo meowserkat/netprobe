@@ -6,88 +6,56 @@
 <meta name="robots" content="noindex">
 <title>netprobe admin</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Cpath d=%22M5 24a12 12 0 1 1 22 0%22 fill=%22none%22 stroke=%22%230ea5e9%22 stroke-width=%224%22 stroke-linecap=%22round%22/%3E%3Cpath d=%22M16 22l6-9%22 stroke=%22%23101418%22 stroke-width=%223%22 stroke-linecap=%22round%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/ui.css">
 <style>
-:root{--bg:#f4f6f9;--card:#fff;--ink:#101418;--mute:#5e6876;--faint:#9aa3af;--line:#e3e7ec;--hover:#f0f3f7;--accent:#0ea5e9;--ok:#16a34a;--warn:#d97706;--bad:#dc2626}
-@media (prefers-color-scheme:dark){:root{--bg:#0b0e12;--card:#12161c;--ink:#e9edf2;--mute:#94a0b0;--faint:#5d6876;--line:#212833;--hover:#181e26;--accent:#38bdf8;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171}}
-*{box-sizing:border-box}
-html,body{margin:0;background:var(--bg);color:var(--ink)}
-body{font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
-.num{font-variant-numeric:tabular-nums}
-main{max-width:1200px;margin:0 auto;padding:0 16px 64px}
-nav{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:16px 0;flex-wrap:wrap}
-.brand{font-weight:750;font-size:18px;letter-spacing:-.02em;display:flex;align-items:center;gap:8px}
-.brand i{width:10px;height:10px;border-radius:50%;background:var(--accent)}
-.brand span{color:var(--mute);font-weight:500}
+main{max-width:1240px;margin:0 auto;padding:0 16px 48px}
 .navr{display:flex;gap:8px;align-items:center}
-a{color:var(--accent)}
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:16px;overflow-x:auto}
-.tabs button{font:inherit;font-size:14px;font-weight:600;background:none;border:0;border-bottom:2px solid transparent;color:var(--mute);padding:10px 14px;cursor:pointer;white-space:nowrap}
-.tabs button.on{color:var(--ink);border-bottom-color:var(--accent)}
-.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:12px}
-h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-p.note,.note{color:var(--mute);font-size:13px}
-p.note{margin:0 0 12px}
-input[type=password],input[type=text],input[type=search],textarea,select{font:inherit;font-size:14px;padding:8px 11px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
-textarea{width:100%;min-height:70px;font-family:ui-monospace,Menlo,monospace;font-size:13px}
-.btn,button.btn{font:inherit;font-size:14px;font-weight:600;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:7px 13px;cursor:pointer;text-decoration:none;display:inline-block}
-.btn:hover{border-color:var(--faint)}
-.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
-.btn.danger{color:var(--bad)}
-.btn:disabled{opacity:.5;cursor:default}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.msg{font-size:14px;min-height:20px;margin-top:10px}
-.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
-.badge{font-size:12px;font-weight:600;padding:2px 10px;border-radius:999px;background:color-mix(in srgb,var(--accent) 15%,transparent);color:var(--accent)}
-[hidden]{display:none!important}
+.tabs{margin-bottom:12px}
+.card{margin-bottom:12px}
+.msg{min-height:20px;margin-top:8px}
+textarea{width:100%;min-height:70px;font-family:var(--mono);font-size:13px}
 
 /* results */
-.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.stats{margin-bottom:12px}
+.stats .plot{height:26px;margin-top:4px}
+.tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
 .tools input[type=search]{flex:1;min-width:220px}
-.tablewrap{overflow-x:auto;border:1px solid var(--line);border-radius:10px}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th{text-align:left;font-weight:600;color:var(--mute);padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap;background:var(--card);position:sticky;top:0}
-td{padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
-tbody tr{cursor:pointer}
-tbody tr:hover{background:var(--hover)}
+tbody tr[data-id]{cursor:pointer}
 tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,transparent)}
-td.id{font-family:ui-monospace,Menlo,monospace;font-weight:600}
-td .sub{color:var(--faint);font-size:12px}
-.detail{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px 20px;font-size:14px}
+td.id{font-family:var(--mono);font-weight:600}
+.detail{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:0 24px}
 .detail div{padding:6px 0;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;gap:12px}
 .detail span:first-child{color:var(--mute)}
-.detail span:last-child{text-align:right;word-break:break-all}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:12px}
-.stats .card{margin:0;padding:14px 16px}
-.stats .k{font-size:12px;color:var(--mute)}
-.stats .v{font-size:24px;font-weight:650;letter-spacing:-.02em}
+.detail span:last-child{text-align:right;word-break:break-word}
 
 /* widgets */
-.wlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:8px}
-.wlist label{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:14px}
-.wlist label:has(input:not(:checked)){color:var(--faint)}
-.wlist input{width:17px;height:17px;accent-color:var(--accent)}
+.wlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
+.wlist label{display:flex;gap:10px;align-items:center;padding:8px 12px;border:1px solid var(--line);border-radius:11px;cursor:pointer}
+.wlist label:hover{background:var(--sub)}
+.wlist label:has(input:checked){border-color:color-mix(in srgb,var(--accent) 45%,var(--line));background:color-mix(in srgb,var(--accent) 5%,transparent)}
+.wlist label:has(input:not(:checked)){color:var(--mute)}
 
 /* cert */
-dl{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;margin:0;font-size:14px}
-dt{color:var(--mute)}dd{margin:0;word-break:break-all}
-.drop{border:2px dashed var(--line);border-radius:12px;padding:16px;text-align:center;color:var(--mute);font-size:14px;cursor:pointer;display:block}
+dl{display:grid;grid-template-columns:110px 1fr;gap:6px 12px;margin:0}
+dt{color:var(--mute)}dd{margin:0;word-break:break-word}
+.drop{border:1.5px dashed var(--faint);border-radius:12px;padding:14px;text-align:center;color:var(--mute);font-size:13px;cursor:pointer;display:block;background:var(--sub)}
 .drop:hover,.drop.over{border-color:var(--accent)}
 .drop strong{color:var(--ink);display:block}
 .drop .f{margin-top:6px;font-size:12px;color:var(--ok);min-height:18px}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .field{display:grid;gap:4px;max-width:340px;margin-bottom:10px}
-.field label{font-size:13px;font-weight:600}
+.field label{font-size:13px;font-weight:550}
 @media (max-width:640px){.two{grid-template-columns:1fr}dl{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
 <main>
 <nav>
-  <div class="brand"><i></i>netprobe <span>admin</span></div>
+  <div class="brand"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 18a9 9 0 1 1 14 0M12 14l4-5"/></svg>netprobe <span>admin</span></div>
   <div class="navr"><a class="btn" href="/">Speed test</a><button class="btn" id="logout">Sign out</button></div>
 </nav>
 
-<div class="tabs" role="tablist">
+<div class="seg tabs">
   <button data-tab="results" class="on">Results</button>
   <button data-tab="widgets">Widgets</button>
   <button data-tab="cert">Certificate</button>
@@ -96,16 +64,21 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-all}
 
 <!-- RESULTS -->
 <section id="t-results">
-  <div class="stats">
-    <div class="card"><div class="k">Tests</div><div class="v num" id="st-n">–</div></div>
-    <div class="card"><div class="k">Computers</div><div class="v num" id="st-hosts">–</div></div>
-    <div class="card"><div class="k">Median download</div><div class="v num" id="st-down">–</div></div>
-    <div class="card"><div class="k">Median upload</div><div class="v num" id="st-up">–</div></div>
-    <div class="card"><div class="k">Median ping</div><div class="v num" id="st-ping">–</div></div>
+  <div class="strip stats">
+    <div class="stat"><div class="k"><span class="ico" style="--c:var(--mute)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-7M12 20V4M19 20v-10"/></svg></span>Tests</div><div class="v" id="st-n">–</div></div>
+    <div class="stat"><div class="k"><span class="ico" style="--c:var(--mute)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H4zM9 20h6"/></svg></span>Computers</div><div class="v" id="st-hosts">–</div></div>
+    <div class="stat"><div class="k"><span class="ico" style="--c:var(--down)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v15M6 13l6 6 6-6"/></svg></span>Median download</div><div class="v" id="st-down">–</div><div class="plot"><canvas id="sp-down" aria-hidden="true"></canvas></div></div>
+    <div class="stat"><div class="k"><span class="ico" style="--c:var(--up)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V5M6 11l6-6 6 6"/></svg></span>Median upload</div><div class="v" id="st-up">–</div><div class="plot"><canvas id="sp-up" aria-hidden="true"></canvas></div></div>
+    <div class="stat"><div class="k"><span class="ico" style="--c:var(--lat)"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/></svg></span>Median ping</div><div class="v" id="st-ping">–</div><div class="plot"><canvas id="sp-ping" aria-hidden="true"></canvas></div></div>
+  </div>
+
+  <div class="card" id="trend-card" hidden>
+    <h3><span id="trend-title"></span> <span class="legend"><span style="--c:var(--down)">Download</span><span style="--c:var(--up)">Upload</span></span></h3>
+    <div class="plot" style="height:200px"><canvas id="trend" role="img" aria-label="Download and upload speed of the latest tests; every value is in the table below"></canvas></div>
   </div>
 
   <div class="card" id="detail-card" hidden>
-    <h2>Result <span id="d-id" class="num" style="font-family:ui-monospace,Menlo,monospace"></span>
+    <h2>Result <span id="d-id" class="num" style="font-family:var(--mono)"></span>
       <a class="btn" id="d-link" target="_blank" rel="noopener">Open share page</a>
       <button class="btn" id="d-close" style="margin-left:auto">Close</button></h2>
     <div class="detail" id="detail"></div>
@@ -151,7 +124,7 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-all}
 <!-- CERTIFICATE -->
 <section id="t-cert" hidden>
   <div class="card">
-    <h2>Current certificate <span class="badge" id="c-src">–</span></h2>
+    <h2>Current certificate <span class="tag info" id="c-src">–</span></h2>
     <dl>
       <dt>Subject</dt><dd id="c-subject">–</dd>
       <dt>Issuer</dt><dd id="c-issuer">–</dd>
@@ -195,6 +168,7 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-all}
 </section>
 </main>
 
+<script src="/charts.js"></script>
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
@@ -268,9 +242,27 @@ function renderResults() {
 function stats() {
   $('st-n').textContent = all.length.toLocaleString();
   $('st-hosts').textContent = new Set(all.map(r => r.netbios || r.host || r.ip)).size.toLocaleString();
-  $('st-down').innerHTML = `${fmt(median(all.map(r => r.down)))}<span class="note"> Mbps</span>`;
-  $('st-up').innerHTML = `${fmt(median(all.map(r => r.up)))}<span class="note"> Mbps</span>`;
-  $('st-ping').innerHTML = `${fmt(median(all.map(r => r.ping)), 2)}<span class="note"> ms</span>`;
+  $('st-down').innerHTML = `${fmt(median(all.map(r => r.down)))}<small>Mbps</small>`;
+  $('st-up').innerHTML = `${fmt(median(all.map(r => r.up)))}<small>Mbps</small>`;
+  $('st-ping').innerHTML = `${fmt(median(all.map(r => r.ping)), 2)}<small>ms</small>`;
+  trend();
+}
+/* The latest tests in order, oldest on the left (the server sends newest first). */
+function trend() {
+  const t = all.filter(r => r.down != null && r.up != null).slice(0, 60).reverse();
+  for (const k of ['down', 'up', 'ping']) NP.spark($('sp-' + k), t.map(r => r[k] ?? 0), k === 'ping' ? '--lat' : '--' + k);
+  $('trend-card').hidden = t.length < 2;
+  if (t.length < 2) return;
+  $('trend-title').textContent = `Latest ${t.length} tests`;
+  const day = r => new Date(r.ts * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' }), mbps = v => fmt(v) + ' Mbps';
+  NP.lines($('trend'), {
+    empty: '',
+    x: { max: t.length - 1, near: 0, ticks: t.map((r, i) => [i, day(r)]).filter(([i, d]) => !i || d !== day(t[i - 1])),
+         head: i => `${new Date(t[i].ts * 1000).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${t[i].netbios || t[i].host || t[i].ip}` },
+    panels: [{ title: 'Mbps', flex: 1, series: [
+      { name: 'Download', color: '--down', fill: 'gradient', pts: t.map((r, i) => [i, r.down]), fmt: mbps },
+      { name: 'Upload', color: '--up', fill: 'hatch', pts: t.map((r, i) => [i, r.up]), fmt: mbps }] }],
+  });
 }
 const LABELS = [
   ['ts', 'Time', v => new Date(v * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'medium' })],

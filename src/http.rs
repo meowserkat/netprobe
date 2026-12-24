@@ -37,6 +37,8 @@ const INDEX: &str = include_str!("../static/index.html");
 const ADMIN: &str = include_str!("../static/admin.html");
 const LOGIN: &str = include_str!("../static/login.html");
 const RESULT: &str = include_str!("../static/result.html");
+const UI_CSS: &str = include_str!("../static/ui.css");
+const CHARTS_JS: &str = include_str!("../static/charts.js");
 const CHUNK: usize = 256 * 1024;
 const MAX_HEADER: usize = 16 * 1024;
 const MAX_FORM: u64 = 64 * 1024;
@@ -460,6 +462,8 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             ("GET", "/") | ("GET", "/index.html") => html(r.get_mut(), INDEX, keep)?,
             ("GET", p) if p.starts_with("/r/") => html(r.get_mut(), RESULT, keep)?,
             ("GET", "/admin") | ("GET", "/admin/") => html(r.get_mut(), if session_ok { ADMIN } else { LOGIN }, keep)?,
+            ("GET", "/ui.css") => respond(r.get_mut(), "200 OK", "text/css; charset=utf-8", UI_CSS.as_bytes(), keep)?,
+            ("GET", "/charts.js") => respond(r.get_mut(), "200 OK", "text/javascript; charset=utf-8", CHARTS_JS.as_bytes(), keep)?,
 
             // ---- speed test ----
             ("GET", "/ping") | ("HEAD", "/ping") => respond(r.get_mut(), "200 OK", "text/plain", b"", keep)?,
