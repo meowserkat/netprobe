@@ -1,8 +1,12 @@
-//! Test result storage (append-only JSON lines), result IDs, and admin settings.
+//! Test result storage (append-only, encrypted JSON lines), result IDs, and admin settings.
 
-use crate::certs::Paths;
+use crate::auth::{b64decode, b64encode};
+use crate::certs::{write_private, Paths};
+use crate::tls;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
 // ---------------------------------------------------------------- result IDs
@@ -191,56 +195,133 @@ pub const PUBLIC_FIELDS: &[&str] =
 // ---------------------------------------------------------------- results
 
 /// Stop saving at this size (tens of thousands of results), so the disk can't be filled.
-const MAX_RESULTS_FILE: u64 = 32 * 1024 * 1024;
+const MAX_RESULTS_FILE: u64 = 44 * 1024 * 1024;
+/// Ties the encrypted lines to this file format.
+const AAD: &[u8] = b"netprobe results v1";
 
+/// Saved results: one line per result, each encrypted on its own with
+/// AES-256-GCM so that saving stays a simple append.
+///
+/// The key is in the same folder, so this protects copies of the results file
+/// (backups, a synced folder), not against someone who can read the whole folder.
 pub struct Results {
+    path: PathBuf,
+    key: [u8; 32],
     lock: Mutex<()>,
 }
 
+fn encrypt(key: &[u8; 32], line: &str) -> io::Result<String> {
+    tls::seal(key, AAD, line.as_bytes()).map(|b| b64encode(&b) + "\n")
+}
+
+fn decrypt(key: &[u8; 32], line: &str) -> Option<String> {
+    String::from_utf8(tls::open(key, AAD, &b64decode(line)?).ok()?).ok()
+}
+
 impl Results {
-    pub fn new() -> Results {
-        Results { lock: Mutex::new(()) }
+    /// Load the key (made on first start) and encrypt results saved by older versions.
+    pub fn open(p: &Paths) -> io::Result<Results> {
+        let saved = match fs::read(p.results_key()) {
+            Ok(k) => k.try_into().ok(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(io::Error::new(e.kind(), format!("cannot read {}: {e}", p.results_key().display()))),
+        };
+        // Without its key the file can't be read, but keep it: the key may turn up in a backup.
+        let text = read_lossy(&p.results())?;
+        let readable = |k: &[u8; 32]| {
+            text.is_empty() || text.lines().any(|l| decrypt(k, l).is_some())
+        };
+        if p.results().exists() && !saved.as_ref().is_some_and(readable) {
+            let aside = p.dir.join(format!("results-unreadable-{}.enc", now()));
+            fs::rename(p.results(), &aside)?;
+            error!("the saved results don't match results.key; moved them to {} and started a new list", aside.display());
+        }
+        let key = match saved {
+            Some(k) => k,
+            None => {
+                let mut k = [0u8; 32];
+                tls::random_bytes(&mut k)?;
+                write_private(&p.results_key(), &k)?;
+                k
+            }
+        };
+        let r = Results { path: p.results(), key, lock: Mutex::new(()) };
+        r.import(&p.old_results())?;
+        Ok(r)
     }
 
-    pub fn append(&self, p: &Paths, line: &str) -> io::Result<()> {
+    /// Move the unencrypted results of 0.0.13 and earlier into the encrypted file.
+    fn import(&self, old: &Path) -> io::Result<()> {
+        if !old.exists() {
+            return Ok(());
+        }
+        let text = read_lossy(old)?;
+        // Both files have results if the last attempt was interrupted.
+        let mut out = read_lossy(&self.path)?;
+        let known: HashSet<String> = out.lines().filter_map(|l| decrypt(&self.key, l)).collect();
+        let mut n = 0;
+        for l in text.lines().filter(|l| !l.trim().is_empty() && !known.contains(*l)) {
+            out.push_str(&encrypt(&self.key, l)?);
+            n += 1;
+        }
+        write_private(&self.path, out.as_bytes())?;
+        fs::remove_file(old)?;
+        info!("encrypted {n} saved results");
+        Ok(())
+    }
+
+    pub fn append(&self, line: &str) -> io::Result<()> {
         let _g = self.lock.lock().unwrap();
-        let path = p.results();
-        let mut f = match fs::metadata(&path) {
+        let line = encrypt(&self.key, line)?;
+        match fs::metadata(&self.path) {
             Ok(m) if m.len() >= MAX_RESULTS_FILE => {
                 return Err(io::Error::other("result storage is full; an admin can export and clear the results"));
             }
-            Ok(_) => fs::OpenOptions::new().append(true).open(&path)?,
-            Err(_) => {
-                // Holds IP addresses and computer names, so create it private.
-                crate::certs::write_private(&path, b"")?;
-                fs::OpenOptions::new().append(true).open(&path)?
-            }
-        };
-        f.write_all(line.as_bytes())?;
-        f.write_all(b"\n")
+            Ok(_) => {}
+            // Holds IP addresses and computer names, so create it private.
+            Err(_) => write_private(&self.path, b"")?,
+        }
+        fs::OpenOptions::new().append(true).open(&self.path)?.write_all(line.as_bytes())
     }
 
     /// Parsed results, newest first, at most `limit`.
-    pub fn recent(&self, p: &Paths, limit: usize) -> Vec<Vec<(String, Val)>> {
-        let _g = self.lock.lock().unwrap();
-        let text = fs::read_to_string(p.results()).unwrap_or_default();
-        text.lines().rev().filter_map(parse_flat).take(limit).collect()
+    pub fn recent(&self, limit: usize) -> Vec<Vec<(String, Val)>> {
+        let text = self.read();
+        text.lines().rev().filter_map(|l| parse_flat(&decrypt(&self.key, l)?)).take(limit).collect()
     }
 
-    pub fn find(&self, p: &Paths, id: &str) -> Option<Vec<(String, Val)>> {
-        let _g = self.lock.lock().unwrap();
-        let text = fs::read_to_string(p.results()).ok()?;
+    pub fn find(&self, id: &str) -> Option<Vec<(String, Val)>> {
         let needle = format!("\"id\":\"{id}\"");
-        text.lines().rev().find(|l| l.contains(&needle)).and_then(parse_flat)
+        let text = self.read();
+        let line = text.lines().rev().filter_map(|l| decrypt(&self.key, l)).find(|l| l.contains(&needle))?;
+        parse_flat(&line)
     }
 
-    pub fn clear(&self, p: &Paths) -> io::Result<()> {
+    fn read(&self) -> String {
         let _g = self.lock.lock().unwrap();
-        match fs::remove_file(p.results()) {
+        read_lossy(&self.path).unwrap_or_default()
+    }
+
+    pub fn clear(&self) -> io::Result<()> {
+        let _g = self.lock.lock().unwrap();
+        match fs::remove_file(&self.path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
     }
+}
+
+/// Text of a file, empty when it doesn't exist. Damaged bytes only cost their own line.
+fn read_lossy(path: &Path) -> io::Result<String> {
+    match fs::read(path) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(io::Error::new(e.kind(), format!("cannot read {}: {e}", path.display()))),
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 // ---------------------------------------------------------------- settings
@@ -338,6 +419,46 @@ pub struct SettingsStore(pub RwLock<Settings>);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_are_encrypted() {
+        let dir = std::env::temp_dir().join(format!("netprobe-test-results-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        crate::certs::create_data_dir(&dir).unwrap();
+        let p = Paths { dir };
+        let line = |id: &str| format!(r#"{{"id":"{id}","ip":"10.0.0.7","down":941.2}}"#);
+        let ids = |r: &Results| r.recent(9).iter().map(|o| get(o, "id").unwrap().as_str().to_string()).collect::<Vec<_>>();
+
+        // Results of 0.0.13 are taken over, once.
+        let old = format!("{}\n{}\n", line("AAAAAAAA"), line("BBBBBBBB"));
+        fs::write(p.old_results(), &old).unwrap();
+        let r = Results::open(&p).unwrap();
+        assert!(!p.old_results().exists());
+        r.append(&line("CCCCCCCC")).unwrap();
+        fs::write(p.old_results(), &old).unwrap(); // as if interrupted before the delete
+        let r = Results::open(&p).unwrap();
+        assert_eq!(ids(&r), ["CCCCCCCC", "BBBBBBBB", "AAAAAAAA"]);
+        assert_eq!(get(&r.find("BBBBBBBB").unwrap(), "ip").unwrap().as_str(), "10.0.0.7");
+        assert!(r.find("DDDDDDDD").is_none());
+        assert!(!fs::read_to_string(p.results()).unwrap().contains("10.0.0.7"));
+
+        // A changed line is ignored, the rest still reads.
+        let text = fs::read_to_string(p.results()).unwrap();
+        let flipped = if text.as_bytes()[30] == b'A' { "B" } else { "A" };
+        fs::write(p.results(), format!("{}{flipped}{}", &text[..30], &text[31..])).unwrap();
+        assert_eq!(ids(&Results::open(&p).unwrap()), ["CCCCCCCC", "BBBBBBBB"]);
+
+        // A lost key: the old file is kept aside.
+        fs::remove_file(p.results_key()).unwrap();
+        let r = Results::open(&p).unwrap();
+        assert!(ids(&r).is_empty());
+        assert!(fs::read_dir(&p.dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("results-unreadable-")));
+        r.append(&line("EEEEEEEE")).unwrap();
+        assert_eq!(ids(&Results::open(&p).unwrap()), ["EEEEEEEE"]);
+        r.clear().unwrap();
+        assert!(ids(&r).is_empty());
+        fs::remove_dir_all(&p.dir).unwrap();
+    }
 
     #[test]
     fn ids() {

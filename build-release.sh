@@ -6,6 +6,7 @@
 # Output (same names every release, so it can be extracted over the last one):
 #   dist/netprobe/netprobe         the program: copy this one file to another machine
 #   dist/netprobe-<os>.tar.gz      the same folder, archived
+#   dist/netprobe-ubuntu.deb       installer for Ubuntu and Debian (when built on one of those)
 #
 # Build machine needs: Rust and the OpenSSL development package
 # (Debian/Ubuntu: libssl-dev, Fedora: openssl-devel, macOS: brew install openssl@3).
@@ -34,6 +35,8 @@ fi
 rm -rf dist && mkdir -p dist/netprobe
 cp "$bin" README.md CHANGELOG.md netprobe.service dist/netprobe/
 tar -C dist -czf "dist/netprobe-$os.tar.gz" netprobe
+
+if command -v dpkg-deb >/dev/null 2>&1; then installer/ubuntu/build-deb.sh "$bin" dist/netprobe-ubuntu.deb; fi
 
 dist/netprobe/netprobe --version
 echo

@@ -9,16 +9,63 @@ Self-hosted internal speed test and packet loss test written in Rust. It is a si
 
 See [CHANGELOG.md](CHANGELOG.md) for the version history.
 
-## Run on another machine (nothing to install)
+## Install
 
-The release is a single file with OpenSSL built in. On Windows the C runtime is built in too, so the PC doesn't need the Visual C++ Redistributable.
+Both installers register a service that starts with the computer, ask for the admin password the first time, and update an older version when you run a newer one. Nothing else has to be installed.
+
+| | Windows 10/11 (64-bit) | Ubuntu 22.04 or newer (64-bit PC) |
+|---|---|---|
+| Download | [netprobe-setup.exe](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-setup.exe) | [netprobe-ubuntu.deb](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-ubuntu.deb) |
+| Install or update | Open it. If Windows SmartScreen appears, choose **More info**, then **Run anyway**: the file isn't signed. | `sudo apt install ./netprobe-ubuntu.deb` |
+| Data | `C:\ProgramData\netprobe` | `/var/lib/netprobe` |
+| Service account | `NT SERVICE\netprobe` | `netprobe` |
+| Log | `C:\ProgramData\netprobe\netprobe.log` | `journalctl -u netprobe` |
+| Firewall | Opened for private and domain networks | If ufw is on: `sudo ufw allow netprobe` |
+| Uninstall | Settings > Apps. Asks whether to delete the data. | `sudo apt remove netprobe`, or `purge` to delete the data too |
+
+Then open `https://<server>:9000/`. The admin page is at `https://<server>:9000/admin`, user name `admin`; the speed test page has no link to it.
+
+**New admin password.** This works while netprobe is running, and prints a random password unless you add `--password "my new password"`:
+
+```powershell
+# Windows, in PowerShell as administrator
+& "C:\Program Files\netprobe\netprobe.exe" reset-password
+```
+
+```sh
+# Ubuntu
+sudo netprobe reset-password
+```
+
+**Without questions.** On Windows, set the environment variable `NETPROBE_ADMIN_PASSWORD` and run `netprobe-setup.exe /S`. On Ubuntu:
+
+```sh
+echo "netprobe netprobe/password password YOUR_PASSWORD" | sudo debconf-set-selections
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y ./netprobe-ubuntu.deb
+```
+
+Without a password nobody can sign in until you run `reset-password`.
+
+**Moving from a copy you started yourself on Windows.** Close that netprobe window, install, then copy its `data` folder over in PowerShell as administrator. The password, certificates and results come along:
+
+```powershell
+Stop-Service netprobe
+Copy-Item C:\path\to\netprobe\data\* C:\ProgramData\netprobe -Recurse -Force
+Start-Service netprobe
+```
+
+On Linux, the package takes over a service that was set up as this README described before 0.0.14, including its data.
+
+## Run without installing
+
+The program is a single file with OpenSSL built in. On Windows the C runtime is built in too, so the PC doesn't need the Visual C++ Redistributable.
 
 | OS | Copy this file | Start it |
 |---|---|---|
 | Windows 10/11 (64-bit) | `netprobe.exe` | `.\netprobe.exe serve` |
-| Linux (64-bit, glibc 2.17+) | `netprobe` | `./netprobe serve` |
+| Linux (64-bit) | `netprobe` | `./netprobe serve` |
 
-Put it in its own folder: netprobe creates a `data` folder next to where you start it.
+Put it in its own folder: netprobe creates a `data` folder next to where you start it. On Linux it needs a system at least as new as the one it was built on.
 
 ## Build a release
 
@@ -34,7 +81,7 @@ cd netprobe
 powershell -ExecutionPolicy Bypass -File .\build-release.ps1
 ```
 
-This produces `dist\netprobe\netprobe.exe` and `dist\netprobe-windows.zip`.
+This produces `dist\netprobe\netprobe.exe` and `dist\netprobe-windows.zip`, and `dist\netprobe-setup.exe` if [NSIS 3](https://nsis.sourceforge.io) is installed.
 
 If OpenSSL is installed somewhere else, set `$env:OPENSSL_DIR = "D:\path\to\OpenSSL-Win64"` first. Windows Firewall asks to allow netprobe the first time it runs; allow it on private networks.
 
@@ -50,13 +97,13 @@ If OpenSSL is installed somewhere else, set `$env:OPENSSL_DIR = "D:\path\to\Open
 ./build-release.sh
 ```
 
-This produces `dist/netprobe/netprobe` and `dist/netprobe-linux.tar.gz` (or `-darwin` on macOS).
+This produces `dist/netprobe/netprobe` and `dist/netprobe-linux.tar.gz` (or `-darwin` on macOS). On Ubuntu and Debian it also makes `dist/netprobe-ubuntu.deb`, which runs on that release and newer ones.
 
 ### Plain cargo build
 
 `cargo build --release` also produces a standalone binary at `target/release/netprobe(.exe)`; the scripts add a dependency check and packaging. To link OpenSSL as a shared library instead (smaller file, but every machine then needs OpenSSL 3), set `NETPROBE_DYNAMIC_OPENSSL=1` before building.
 
-## First start
+## First start without the installers
 
 Open `https://<server>:9000/`. On first start netprobe:
 
@@ -68,7 +115,7 @@ Open `https://<server>:9000/`. On first start netprobe:
 2026-11-08 16:27:42.584  INFO Generated admin password (user 'admin'): kq7m-x3bt-9hwe-p2rf
 ```
 
-Sign in at `https://<server>:9000/admin` and change the password under **Account**. To choose the password yourself instead, start with `--admin-password "..."`. Forgot it? Stop netprobe and run:
+Sign in at `https://<server>:9000/admin` and change the password under **Account**. To choose the password yourself instead, start with `--admin-password "..."`. Forgot it? Run this in the same folder; a running netprobe uses the new password right away:
 
 ```sh
 netprobe reset-password            # prints a new random password
@@ -92,7 +139,7 @@ Upgrading from 0.0.2-0.0.5: your old admin token becomes the admin password (use
 
 ## Updating
 
-Every release ships as `netprobe.zip` with the same top-level `netprobe/` folder and the same file names. Unzip it over your existing copy and rebuild:
+If you used an installer, run the newer one. For the source code, every release also ships as `netprobe.zip` with the same top-level `netprobe/` folder and the same file names. Unzip it over your existing copy and rebuild:
 
 ```sh
 unzip -o netprobe.zip
@@ -113,6 +160,8 @@ cat fullchain.pem privkey.pem | curl -k -X POST \
   --data-binary @- https://localhost:9000/api/admin/cert
 ```
 
+The **self-signed certificate** is valid for 47 days, the limit for public certificates from March 2029. netprobe replaces it the day before it expires, with a new key and the same names, and without a restart. Browsers that were told to trust the old one warn again after that; upload your own certificate to avoid it. netprobe never renews an uploaded certificate.
+
 Certificate priority at startup: uploaded certificate, then `--cert`/`--key`, then self-signed. To make a new self-signed certificate with your server's real name and IP in it (so browsers stop complaining about a name mismatch, once trusted), use **Generate a self-signed certificate** on the same tab.
 
 ## Options
@@ -120,7 +169,7 @@ Certificate priority at startup: uploaded certificate, then `--cert`/`--key`, th
 ```
 netprobe serve [--listen 0.0.0.0:9000] [--udp 0.0.0.0:9001] [--data-dir ./data]
                [--cert FILE --key FILE] [--admin-password PW] [--max-download-mb 2048]
-netprobe reset-password [--data-dir ./data] [--password PW]
+netprobe reset-password [--data-dir ./data] [--password PW | --password-stdin]
 netprobe client HOST[:9001] [--count 1000] [--interval-ms 10] [--size 64] [--timeout-ms 2000]
 netprobe --version
 ```
@@ -133,16 +182,16 @@ docker run -d --name netprobe -p 9000:9000 -p 9001:9001/udp -v netprobe-data:/da
 docker logs netprobe        # shows the admin password on first start
 ```
 
-## systemd
+## Other Linux systems
+
+On Ubuntu and Debian, use the package. Elsewhere, build the program and set up the service by hand:
 
 ```sh
 sudo cp target/release/netprobe /usr/local/bin/
 sudo cp netprobe.service /etc/systemd/system/
 sudo systemctl enable --now netprobe
-journalctl -u netprobe | grep "admin password"
+sudo netprobe reset-password --data-dir /var/lib/netprobe     # sets the admin password
 ```
-
-Data is kept in `/var/lib/netprobe`.
 
 ## True UDP packet loss
 
@@ -160,8 +209,10 @@ The output shows upstream and downstream loss separately, plus duplicates, reord
 - **Browser streams** are capped at 5. Browsers allow only 6 connections per server, and one is kept free so latency can be measured during the transfer.
 - **Computer-name lookups** need the server to reach the testers on UDP 137 (NetBIOS) or a DNS server with reverse (PTR) records.
 - **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address (for IPv6, the same /64 network). Sessions last 12 hours from last use.
-- **Limits:** 1,024 open connections in total and 128 per address (a browser uses up to 6), and 60 saved results per address in 10 minutes. Behind a reverse proxy or NAT, everyone counts as one address. Saving stops when `data/results.jsonl` reaches 32 MB; export and clear the results to continue.
-- **File permissions:** the password file, private keys and results are readable only by the account that runs netprobe (on Windows also SYSTEM and Administrators). On Windows, also keep `netprobe.exe` in a folder that other users can't change, such as one inside your user profile.
+- **Limits:** 1,024 open connections in total and 128 per address (a browser uses up to 6), and 60 saved results per address in 10 minutes. Behind a reverse proxy or NAT, everyone counts as one address. Saving stops when `data/results.enc` reaches 44 MB; export and clear the results to continue.
+- **Admin password:** stored only as a scrypt hash. Checking it uses 128 MB of memory for a moment.
+- **Saved results** are encrypted with AES-256-GCM in `data/results.enc`. The key is `data/results.key`: back up both, but not in the same place. The encryption protects a copy of the results file on its own; someone who can read the whole data folder can read the results.
+- **File permissions:** the password file, keys and results are readable only by the account that runs netprobe (on Windows also SYSTEM and Administrators). On Windows, also keep `netprobe.exe` in a folder that other users can't change, such as one inside your user profile.
 - **Reverse proxy:** pass the original `Host` header on, so older browsers aren't refused when they sign in.
 - **Internal use only:** anyone who can reach the server can pull gigabytes of data. Don't expose it to the internet.
 

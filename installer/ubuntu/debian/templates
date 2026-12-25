@@ -1,0 +1,19 @@
+Template: netprobe/password
+Type: password
+Description: Password for the netprobe admin page:
+ You sign in at https://<this computer>:9000/admin with the user name "admin"
+ and this password. It needs at least 8 characters. Only a hash of it is
+ stored.
+ .
+ If you leave this empty nobody can sign in until you run
+ "sudo netprobe reset-password".
+
+Template: netprobe/password-again
+Type: password
+Description: The same password again:
+
+Template: netprobe/password-problem
+Type: error
+Description: Choose another password
+ The password needs at least 8 characters, and both entries have to be the
+ same.

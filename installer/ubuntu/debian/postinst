@@ -1,0 +1,56 @@
+#!/bin/sh
+set -e
+. /usr/share/debconf/confmodule
+
+data=/var/lib/netprobe
+
+if [ "$1" = configure ]; then
+    if ! getent passwd netprobe >/dev/null; then
+        adduser --system --group --home "$data" --no-create-home --gecos "netprobe service" netprobe >&2
+    fi
+    if [ ! -d "$data" ]; then
+        install -d -m 0700 -o netprobe -g netprobe "$data"
+    elif [ "$(stat -c %U "$data")" != netprobe ]; then
+        # Data from a service that was set up by hand.
+        chown -hR netprobe:netprobe "$data"
+        chmod 0700 "$data"
+    fi
+
+    db_get netprobe/password || RET=
+    if [ -n "$RET" ] && [ ! -e "$data/admin-password" ]; then
+        # Through a pipe: other users can read a command line.
+        printf '%s\n' "$RET" |
+            runuser -u netprobe -- /usr/bin/netprobe reset-password --password-stdin --data-dir "$data" >&2 ||
+            echo "The admin password was not accepted. Set one with: sudo netprobe reset-password" >&2
+    fi
+    # debconf keeps answers; the password doesn't belong there.
+    db_set netprobe/password "" || true
+    db_set netprobe/password-again "" || true
+fi
+# Nothing below may wait for debconf, and the service must not inherit its pipe.
+db_stop
+
+if [ "$1" = configure ] || [ "$1" = abort-upgrade ] || [ "$1" = abort-remove ]; then
+    deb-systemd-helper unmask netprobe.service >/dev/null || true
+    if deb-systemd-helper --quiet was-enabled netprobe.service; then
+        deb-systemd-helper enable netprobe.service >/dev/null || true
+    else
+        deb-systemd-helper update-state netprobe.service >/dev/null || true
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl --system daemon-reload >/dev/null || true
+        # "restart" also starts it on the first install.
+        deb-systemd-invoke restart netprobe.service >/dev/null || true
+    fi
+fi
+
+if [ "$1" = configure ]; then
+    echo "netprobe is installed. Speed test: https://$(hostname):9000/   Admin page: https://$(hostname):9000/admin"
+    if [ ! -e "$data/admin-password" ] && [ ! -e "$data/admin-token" ]; then
+        echo "No admin password is set yet. Set one with: sudo netprobe reset-password"
+    fi
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q '^Status: active'; then
+        echo "The firewall is on. Let other computers in with: sudo ufw allow netprobe"
+    fi
+fi
+exit 0

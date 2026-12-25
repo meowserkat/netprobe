@@ -2,15 +2,20 @@
 //!
 //! Data directory layout:
 //!   cert.pem / key.pem                  uploaded certificate (preferred when present)
-//!   selfsigned-cert.pem / -key.pem      generated on first start if nothing else exists
-//!   admin-password                      PBKDF2 hash of the admin password (mode 0600)
+//!   selfsigned-cert.pem / -key.pem      generated when nothing else exists; renewed before it expires
+//!   admin-password                      scrypt hash of the admin password (mode 0600)
 //!   settings.conf                       widget visibility and test defaults
-//!   results.jsonl                       saved test results
+//!   results.enc                         saved test results, encrypted
+//!   results.key                         the key for results.enc (mode 0600)
+//!   netprobe.log                        log of the Windows service
 
-use crate::tls::Context;
+use crate::tls::{CertInfo, Context};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// `source` of the certificate netprobe made itself, the only one it renews.
+pub const SELF_SIGNED: &str = "self-signed";
 
 pub struct Paths {
     pub dir: PathBuf,
@@ -40,8 +45,32 @@ impl Paths {
         self.dir.join("settings.conf")
     }
     pub fn results(&self) -> PathBuf {
+        self.dir.join("results.enc")
+    }
+    pub fn results_key(&self) -> PathBuf {
+        self.dir.join("results.key")
+    }
+    #[cfg(windows)]
+    pub fn log(&self) -> PathBuf {
+        self.dir.join("netprobe.log")
+    }
+    /// Unencrypted results from 0.0.13 and earlier.
+    pub fn old_results(&self) -> PathBuf {
         self.dir.join("results.jsonl")
     }
+}
+
+/// Create the data folder, open only to the account that runs netprobe. An
+/// existing folder keeps its permissions; the private files in it have their own.
+pub fn create_data_dir(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)
 }
 
 /// Make a file readable by its owner only. On Windows that means the account
@@ -63,7 +92,7 @@ pub fn restrict(_path: &Path) -> io::Result<()> {
 
 /// Tighten private files written by versions that didn't (0.0.12 and earlier).
 pub fn restrict_existing(p: &Paths) {
-    for f in [p.password(), p.token(), p.key(), p.ss_key(), p.results()] {
+    for f in [p.password(), p.token(), p.key(), p.ss_key(), p.old_results(), p.results(), p.results_key()] {
         if f.exists() {
             if let Err(e) = restrict(&f) {
                 warn!("could not make {} private: {e}", f.display());
@@ -72,9 +101,23 @@ pub fn restrict_existing(p: &Paths) {
     }
 }
 
+/// Write a private file in one step: a crash leaves either the old or the new
+/// contents, and a link planted under that name is replaced, not followed.
 pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let _ = fs::remove_file(&tmp);
+    let done = create_private(&tmp, data).and_then(|()| fs::rename(&tmp, path));
+    if done.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    done
+}
+
+fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -86,7 +129,23 @@ pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
         // For example a FAT drive or network share without permissions.
         warn!("could not make {} private: {e}", path.display());
     }
-    io::Write::write_all(&mut f, data)
+    #[cfg(unix)]
+    give_to_folder_owner(&f, path)?;
+    io::Write::write_all(&mut f, data)?;
+    f.sync_all()
+}
+
+/// `sudo netprobe reset-password` writes into the service's folder: the service
+/// account, which owns that folder, has to be able to read the file.
+#[cfg(unix)]
+fn give_to_folder_owner(f: &fs::File, path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{fchown, MetadataExt};
+    let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else { return Ok(()) };
+    let (d, m) = (fs::metadata(dir)?, f.metadata()?);
+    if m.uid() == 0 && d.uid() != 0 {
+        fchown(f, Some(d.uid()), Some(d.gid()))?;
+    }
+    Ok(())
 }
 
 pub fn hostname() -> String {
@@ -96,6 +155,25 @@ pub fn hostname() -> String {
         .unwrap_or_default();
     let h: String = h.trim().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '.').collect();
     if h.is_empty() { "netprobe".into() } else { h.to_ascii_lowercase() }
+}
+
+/// Days a self-signed certificate is valid: the limit the CA/Browser Forum set
+/// for public certificates from March 2029 (ballot SC-081v3).
+pub const VALID_DAYS: i64 = 47;
+/// Replace it this long before it expires, so it never lapses while in use.
+const RENEW_BEFORE: i64 = 86_400;
+
+/// Is it time to replace this self-signed certificate? Also true for the
+/// 825-day ones made by 0.0.13 and earlier.
+pub fn needs_renewal(info: &CertInfo, seconds_left: i64) -> bool {
+    seconds_left <= RENEW_BEFORE || info.lifetime > VALID_DAYS * 86_400
+}
+
+/// Make a new self-signed certificate for the same names as the last one.
+pub fn renew_self_signed(p: &Paths, old: &CertInfo) -> io::Result<Context> {
+    let names = if old.names.is_empty() { default_names() } else { old.names.clone() };
+    generate_self_signed_named(p, &names)?;
+    Context::from_pem_files(&p.ss_cert(), &p.ss_key())
 }
 
 /// Generate a self-signed certificate in-process with the OpenSSL library
@@ -142,9 +220,9 @@ pub fn generate_self_signed_named(p: &Paths, names: &[String]) -> io::Result<()>
         .map(|n| if n.parse::<std::net::IpAddr>().is_ok() { format!("IP:{n}") } else { format!("DNS:{n}") })
         .collect::<Vec<_>>()
         .join(",");
-    let (cert_pem, key_pem) = crate::tls::self_signed_pem(&names[0], &san, 825)?;
-    fs::write(p.ss_cert(), cert_pem)?;
-    write_private(&p.ss_key(), &key_pem)
+    let (cert_pem, key_pem) = crate::tls::self_signed_pem(&names[0], &san, VALID_DAYS)?;
+    write_private(&p.ss_key(), &key_pem)?;
+    fs::write(p.ss_cert(), cert_pem)
 }
 
 /// Make a new self-signed certificate, stop using any uploaded one, and return it.
@@ -152,7 +230,7 @@ pub fn regenerate_self_signed(p: &Paths, names: &[String]) -> io::Result<(Contex
     generate_self_signed_named(p, names)?;
     let _ = fs::remove_file(p.cert());
     let _ = fs::remove_file(p.key());
-    Context::from_pem_files(&p.ss_cert(), &p.ss_key()).map(|c| (c, "self-signed".into()))
+    Context::from_pem_files(&p.ss_cert(), &p.ss_key()).map(|c| (c, SELF_SIGNED.into()))
 }
 
 /// Pick the certificate to serve at startup: uploaded > --cert/--key > self-signed (generated if needed).
@@ -173,11 +251,29 @@ pub fn self_signed_context(p: &Paths) -> io::Result<(Context, String)> {
     if !(p.ss_cert().exists() && p.ss_key().exists()) {
         generate_self_signed(p)?;
         info!(
-            "TLS: generated self-signed certificate for {} (browsers show a warning once; that's expected)",
+            "TLS: generated self-signed certificate for {} (browsers warn about it until you upload a trusted one)",
             default_names().join(", ")
         );
     }
-    Context::from_pem_files(&p.ss_cert(), &p.ss_key()).map(|c| (c, "self-signed".into()))
+    let ctx = match Context::from_pem_files(&p.ss_cert(), &p.ss_key()) {
+        Ok(c) => {
+            let info = c.cert_info();
+            if needs_renewal(&info, c.seconds_left()) {
+                let c = renew_self_signed(p, &info)?;
+                info!("TLS: renewed the self-signed certificate for another {VALID_DAYS} days");
+                c
+            } else {
+                c
+            }
+        }
+        // For example the power went out between writing the key and the certificate.
+        Err(e) => {
+            warn!("TLS: making a new self-signed certificate, the saved one is unusable: {e}");
+            generate_self_signed(p)?;
+            Context::from_pem_files(&p.ss_cert(), &p.ss_key())?
+        }
+    };
+    Ok((ctx, SELF_SIGNED.into()))
 }
 
 /// Split uploaded PEM text into (certificate chain, private key).
@@ -243,7 +339,58 @@ pub fn reset_to_self_signed(p: &Paths) -> io::Result<(Context, String)> {
 
 #[cfg(test)]
 mod tests {
-    use super::split_pem;
+    use super::*;
+
+    fn temp(name: &str) -> Paths {
+        let dir = std::env::temp_dir().join(format!("netprobe-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        create_data_dir(&dir).unwrap();
+        Paths { dir }
+    }
+
+    #[test]
+    fn self_signed_lasts_47_days_and_renews() {
+        let p = temp("renew");
+        let names = ["speed.lan".to_string(), "10.0.0.5".into(), "::1".into()];
+        let (ctx, source) = regenerate_self_signed(&p, &names).unwrap();
+        let info = ctx.cert_info();
+        assert_eq!(source, SELF_SIGNED);
+        assert_eq!(info.lifetime, VALID_DAYS * 86_400 - 1);
+        assert_eq!(info.names, names);
+        assert!(!needs_renewal(&info, ctx.seconds_left()));
+        assert!(needs_renewal(&info, RENEW_BEFORE));
+
+        // One from 0.0.13, and one that is about to expire: replaced at startup, same names.
+        for days in [825, 1] {
+            let (cert, key) = crate::tls::self_signed_pem("speed.lan", "DNS:speed.lan,IP:10.0.0.5,IP:::1", days).unwrap();
+            fs::write(p.ss_cert(), &cert).unwrap();
+            write_private(&p.ss_key(), &key).unwrap();
+            let info = self_signed_context(&p).unwrap().0.cert_info();
+            assert_eq!(info.lifetime, VALID_DAYS * 86_400 - 1, "{days}");
+            assert_eq!(info.names, names);
+        }
+
+        // Key and certificate that don't belong together.
+        fs::write(p.ss_cert(), crate::tls::self_signed_pem("x", "DNS:x", 47).unwrap().0).unwrap();
+        assert!(self_signed_context(&p).is_ok());
+        fs::remove_dir_all(&p.dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_replace_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let p = temp("links");
+        let victim = p.dir.join("victim");
+        fs::write(&victim, "keep").unwrap();
+        std::os::unix::fs::symlink(&victim, p.password()).unwrap();
+        write_private(&p.password(), b"hash").unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(p.password()).unwrap(), "hash");
+        assert_eq!(fs::metadata(p.password()).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::metadata(&p.dir).unwrap().permissions().mode() & 0o777, 0o700);
+        fs::remove_dir_all(&p.dir).unwrap();
+    }
 
     #[test]
     fn splits_chain_and_key() {

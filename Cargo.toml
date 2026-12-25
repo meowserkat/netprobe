@@ -1,6 +1,6 @@
 [package]
 name = "netprobe"
-version = "0.0.13"
+version = "0.0.14"
 edition = "2021"
 description = "Self-hosted internal speed test and packet loss test server (no crate dependencies; OpenSSL linked statically)"
 license = "MIT"

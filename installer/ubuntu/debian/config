@@ -1,0 +1,31 @@
+#!/bin/sh
+# Asks for the admin password, on the first install only.
+set -e
+. /usr/share/debconf/confmodule
+
+[ -e /var/lib/netprobe/admin-password ] && exit 0
+
+while :; do
+    asked=yes
+    db_input critical netprobe/password || asked=no
+    db_go || true
+    # Not shown (no terminal, or answered beforehand): take what is there.
+    [ "$asked" = yes ] || break
+    db_get netprobe/password
+    first=$RET
+    [ -n "$first" ] || break
+
+    db_input critical netprobe/password-again || true
+    db_go || true
+    db_get netprobe/password-again
+    db_set netprobe/password-again ""
+    db_fset netprobe/password-again seen false
+    if [ "$first" = "$RET" ] && [ "${#first}" -ge 8 ]; then
+        break
+    fi
+    db_set netprobe/password ""
+    db_fset netprobe/password seen false
+    db_fset netprobe/password-problem seen false
+    db_input critical netprobe/password-problem || true
+    db_go || true
+done

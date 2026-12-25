@@ -38,6 +38,8 @@ pub fn write(level: Level, msg: std::fmt::Arguments) {
         Level::Debug => ("DEBUG", "36"),
     };
     let ts = timestamp();
+    #[cfg(windows)]
+    file::write(&format!("{ts} {name} {msg}\r\n"));
     let line = if color_enabled() {
         format!("\x1b[90m{ts}\x1b[0m \x1b[{col}m{name}\x1b[0m {msg}\n")
     } else {
@@ -45,6 +47,39 @@ pub fn write(level: Level, msg: std::fmt::Arguments) {
     };
     // One write per line so lines from different threads never interleave.
     let _ = std::io::stderr().lock().write_all(line.as_bytes());
+}
+
+/// Log file for the Windows service, which has no console. At 5 MB it is renamed
+/// to `netprobe.old.log`, replacing the previous one, and a new one is started.
+#[cfg(windows)]
+pub mod file {
+    use std::fs::{self, File, OpenOptions};
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    const MAX: u64 = 5 * 1024 * 1024;
+    static LOG: Mutex<Option<(File, PathBuf)>> = Mutex::new(None);
+
+    fn open(path: PathBuf) -> Option<(File, PathBuf)> {
+        OpenOptions::new().create(true).append(true).open(&path).ok().map(|f| (f, path))
+    }
+
+    pub fn start(path: PathBuf) {
+        *LOG.lock().unwrap() = open(path);
+    }
+
+    pub fn write(line: &str) {
+        let mut log = LOG.lock().unwrap();
+        let Some((f, _)) = log.as_mut() else { return };
+        let _ = f.write_all(line.as_bytes());
+        if f.metadata().is_ok_and(|m| m.len() > MAX) {
+            let (f, path) = log.take().unwrap();
+            drop(f);
+            let _ = fs::rename(&path, path.with_extension("old.log"));
+            *log = open(path);
+        }
+    }
 }
 
 #[macro_export]

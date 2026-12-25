@@ -5,6 +5,25 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-25
+
+### Added
+- Setup program for Windows 10/11 (`netprobe-setup.exe`) and a package for Ubuntu 22.04 and newer (`netprobe-ubuntu.deb`). Both install netprobe as a service that starts with the computer and restarts after a crash, ask for the admin password on the first install, and keep the password, certificates, settings and results when you update.
+- The service has its own account without administrator rights. On Windows its log is `C:\ProgramData\netprobe\netprobe.log`.
+- `reset-password --password-stdin`, for scripts: the password isn't visible on a command line.
+- Installers are built and tested on Windows and Ubuntu for every change, and published on GitHub for every version.
+
+### Changed
+- Self-signed certificates are valid for 47 days, the limit for public certificates from March 2029, and netprobe replaces them the day before they expire. It keeps the names and needs no restart. The 825-day certificates of older versions are replaced at the first start. Uploaded certificates and `--cert` files are never touched.
+- The speed test page no longer links to the admin page. Open `/admin` yourself.
+- A new admin password from `netprobe reset-password` works right away, without a restart, and signs everyone out.
+
+### Security
+- Admin passwords are hashed with scrypt, using 128 MB of memory for each guess, instead of PBKDF2. An existing password keeps working, and its hash is replaced the next time you sign in.
+- Saved results are encrypted (AES-256-GCM) in `results.enc`; the key is in `results.key`. Existing results are encrypted at the first start and the readable `results.jsonl` is deleted. Older versions can't read the new file.
+- New data folders can be opened only by the account that runs netprobe.
+- Running as a service, netprobe never writes a generated password to a log. Until a password is set nobody can sign in. The old admin token is no longer logged when it becomes the password.
+
 ## [0.0.13] - 2026-12-24
 
 ### Security

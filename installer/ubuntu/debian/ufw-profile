@@ -1,0 +1,4 @@
+[netprobe]
+title=netprobe speed test
+description=Speed test web page (HTTPS) and packet loss echo (UDP)
+ports=9000/tcp|9001/udp

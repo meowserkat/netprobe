@@ -134,7 +134,7 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-word}
   </div>
   <div class="card">
     <h2>Generate a self-signed certificate</h2>
-    <p class="note">Creates a new certificate on the server for the names and IP addresses below (one per line; the first becomes the main name). Browsers will still warn about it unless you add it to their trusted certificates. Replaces any uploaded certificate.</p>
+    <p class="note">Creates a new certificate on the server for the names and IP addresses below (one per line; the first becomes the main name). It is valid for 47 days and renews itself. Browsers warn about it, and again after each renewal. Replaces any uploaded certificate.</p>
     <textarea id="ss-names" spellcheck="false"></textarea>
     <div class="row" style="margin-top:10px"><button class="btn primary" id="ss-go">Generate and use</button></div>
     <div class="msg" id="ss-msg"></div>
@@ -328,7 +328,7 @@ function showCert(c) {
   $('c-src').textContent = c.source;
   $('c-subject').textContent = c.subject || '–'; $('c-issuer').textContent = c.issuer || '–'; $('c-from').textContent = c.not_before || '–';
   const days = Math.round((Date.parse(c.not_after) - Date.now()) / 864e5);
-  $('c-to').innerHTML = esc(c.not_after || '–') + (isFinite(days) ? ` <span class="${days < 0 ? 'bad' : days < 21 ? 'warn' : 'ok'}">(${days < 0 ? 'expired' : days + ' days left'})</span>` : '');
+  $('c-to').innerHTML = esc(c.not_after || '–') + (isFinite(days) ? ` <span class="${days < 0 ? 'bad' : days < (c.auto_renew ? 1 : 21) ? 'warn' : 'ok'}">(${days < 0 ? 'expired' : days + ' days left'}${c.auto_renew ? ', renews automatically' : ''})</span>` : '');
   if (!$('ss-names').value) $('ss-names').value = (c.suggest || []).join('\n');
 }
 async function loadCert() { try { showCert(await api('GET', '/api/admin/cert')); } catch {} }

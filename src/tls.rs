@@ -65,11 +65,32 @@ struct ASN1_INTEGER {
 struct X509_EXTENSION {
     _p: [u8; 0],
 }
+#[repr(C)]
+struct EVP_CIPHER {
+    _p: [u8; 0],
+}
+#[repr(C)]
+struct EVP_CIPHER_CTX {
+    _p: [u8; 0],
+}
 
 // Linking (static by default) is set up in build.rs.
 extern "C" {
     fn RAND_bytes(buf: *mut u8, num: c_int) -> c_int;
     fn PKCS5_PBKDF2_HMAC(pass: *const c_char, passlen: c_int, salt: *const u8, saltlen: c_int, iter: c_int, digest: *const EVP_MD, keylen: c_int, out: *mut u8) -> c_int;
+
+    #[cfg(windows)]
+    fn SHA1(data: *const u8, len: usize, out: *mut u8) -> *mut u8;
+    fn EVP_PBE_scrypt(pass: *const c_char, passlen: usize, salt: *const u8, saltlen: usize, n: u64, r: u64, p: u64, maxmem: u64, key: *mut u8, keylen: usize) -> c_int;
+
+    // encryption of the saved results
+    fn EVP_CIPHER_CTX_new() -> *mut EVP_CIPHER_CTX;
+    fn EVP_CIPHER_CTX_free(c: *mut EVP_CIPHER_CTX);
+    fn EVP_CIPHER_CTX_ctrl(c: *mut EVP_CIPHER_CTX, cmd: c_int, arg: c_int, ptr: *mut c_void) -> c_int;
+    fn EVP_aes_256_gcm() -> *const EVP_CIPHER;
+    fn EVP_CipherInit_ex(c: *mut EVP_CIPHER_CTX, cipher: *const EVP_CIPHER, engine: *mut c_void, key: *const u8, iv: *const u8, enc: c_int) -> c_int;
+    fn EVP_CipherUpdate(c: *mut EVP_CIPHER_CTX, out: *mut u8, outl: *mut c_int, input: *const u8, inl: c_int) -> c_int;
+    fn EVP_CipherFinal_ex(c: *mut EVP_CIPHER_CTX, out: *mut u8, outl: *mut c_int) -> c_int;
 
     // certificate generation (OpenSSL 3.0+)
     fn EVP_PKEY_Q_keygen(libctx: *mut c_void, propq: *const c_char, ty: *const c_char, ...) -> *mut EVP_PKEY;
@@ -116,6 +137,10 @@ extern "C" {
     fn X509_NAME_oneline(n: *const X509_NAME, buf: *mut c_char, size: c_int) -> *mut c_char;
     fn X509_get0_notBefore(x: *const X509) -> *const ASN1_TIME;
     fn X509_get0_notAfter(x: *const X509) -> *const ASN1_TIME;
+    fn ASN1_TIME_diff(days: *mut c_int, secs: *mut c_int, from: *const ASN1_TIME, to: *const ASN1_TIME) -> c_int;
+    fn X509_get_ext_by_NID(x: *const X509, nid: c_int, lastpos: c_int) -> c_int;
+    fn X509_get_ext(x: *const X509, loc: c_int) -> *mut X509_EXTENSION;
+    fn X509V3_EXT_print(out: *mut BIO, ext: *mut X509_EXTENSION, flag: c_ulong, indent: c_int) -> c_int;
     fn ASN1_TIME_print(b: *mut BIO, t: *const ASN1_TIME) -> c_int;
     fn BIO_s_mem() -> *const BIO_METHOD;
     fn BIO_new(m: *const BIO_METHOD) -> *mut BIO;
@@ -193,7 +218,11 @@ unsafe fn bio_bytes(b: *mut BIO) -> Vec<u8> {
     out
 }
 
+/// Certificates start an hour in the past, for computers whose clock is behind.
+const BACKDATE: i64 = 3600;
+
 /// Create a self-signed certificate (ECDSA P-256, SHA-256) and return (cert PEM, key PEM).
+/// It is valid for exactly `days` days, counting both its first and its last second.
 pub fn self_signed_pem(cn: &str, san: &str, days: i64) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let fail = |what: &str| openssl_err(&format!("self-signed certificate: {what}"));
     unsafe {
@@ -213,8 +242,8 @@ pub fn self_signed_pem(cn: &str, san: &str, days: i64) -> io::Result<(Vec<u8>, V
             let serial = (u32::from_le_bytes(serial) & 0x7fff_ffff).max(1) as c_long;
             if X509_set_version(x, 2) != 1
                 || ASN1_INTEGER_set(X509_get_serialNumber(x), serial) != 1
-                || X509_gmtime_adj(X509_getm_notBefore(x), -3600).is_null()
-                || X509_gmtime_adj(X509_getm_notAfter(x), (days * 86_400) as c_long).is_null()
+                || X509_gmtime_adj(X509_getm_notBefore(x), -BACKDATE as c_long).is_null()
+                || X509_gmtime_adj(X509_getm_notAfter(x), (days * 86_400 - BACKDATE - 1) as c_long).is_null()
                 || X509_set_pubkey(x, key) != 1
             {
                 return Err(fail("setting fields"));
@@ -271,7 +300,81 @@ pub fn self_signed_pem(cn: &str, san: &str, days: i64) -> io::Result<(Vec<u8>, V
     }
 }
 
-/// PBKDF2-HMAC-SHA256 (for the admin password).
+/// scrypt (for the admin password). Uses 128 * n * r bytes of memory while it runs.
+pub fn scrypt(pass: &[u8], salt: &[u8], n: u64, r: u64, p: u64, out: &mut [u8]) -> io::Result<()> {
+    let maxmem = 128 * r * (n + p + 2) + 1024 * 1024;
+    let ok = unsafe {
+        EVP_PBE_scrypt(pass.as_ptr() as *const c_char, pass.len(), salt.as_ptr(), salt.len(), n, r, p, maxmem, out.as_mut_ptr(), out.len())
+    };
+    if ok == 1 {
+        Ok(())
+    } else {
+        Err(openssl_err("scrypt"))
+    }
+}
+
+#[cfg(windows)]
+pub fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut out = [0u8; 20];
+    unsafe { SHA1(data.as_ptr(), data.len(), out.as_mut_ptr()) };
+    out
+}
+
+const GCM_IV: usize = 12;
+const GCM_TAG: usize = 16;
+const EVP_CTRL_AEAD_GET_TAG: c_int = 0x10;
+const EVP_CTRL_AEAD_SET_TAG: c_int = 0x11;
+
+/// One AES-256-GCM pass. `tag` is written when encrypting and checked when decrypting.
+fn aes_gcm(encrypt: bool, key: &[u8; 32], iv: &[u8], aad: &[u8], input: &[u8], tag: &mut [u8; GCM_TAG]) -> io::Result<Vec<u8>> {
+    unsafe {
+        let c = EVP_CIPHER_CTX_new();
+        if c.is_null() {
+            return Err(openssl_err("AES-GCM"));
+        }
+        let tag_ptr = tag.as_mut_ptr() as *mut c_void;
+        let mut out = vec![0u8; input.len() + 16];
+        let (mut n, mut end) = (0 as c_int, 0 as c_int);
+        // The default nonce length for GCM is the 12 bytes used here.
+        let ok = EVP_CipherInit_ex(c, EVP_aes_256_gcm(), std::ptr::null_mut(), key.as_ptr(), iv.as_ptr(), encrypt as c_int) == 1
+            && EVP_CipherUpdate(c, std::ptr::null_mut(), &mut n, aad.as_ptr(), aad.len() as c_int) == 1
+            && EVP_CipherUpdate(c, out.as_mut_ptr(), &mut n, input.as_ptr(), input.len() as c_int) == 1
+            && (encrypt || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_SET_TAG, GCM_TAG as c_int, tag_ptr) == 1)
+            && EVP_CipherFinal_ex(c, out.as_mut_ptr().add(n as usize), &mut end) == 1
+            && (!encrypt || EVP_CIPHER_CTX_ctrl(c, EVP_CTRL_AEAD_GET_TAG, GCM_TAG as c_int, tag_ptr) == 1);
+        EVP_CIPHER_CTX_free(c);
+        if !ok {
+            return Err(openssl_err("AES-GCM"));
+        }
+        out.truncate((n + end) as usize);
+        Ok(out)
+    }
+}
+
+/// Encrypt with AES-256-GCM and a random nonce: nonce, ciphertext, tag.
+pub fn seal(key: &[u8; 32], aad: &[u8], plain: &[u8]) -> io::Result<Vec<u8>> {
+    let mut out = vec![0u8; GCM_IV];
+    random_bytes(&mut out)?;
+    let mut tag = [0u8; GCM_TAG];
+    let body = aes_gcm(true, key, &out, aad, plain, &mut tag)?;
+    out.extend_from_slice(&body);
+    out.extend_from_slice(&tag);
+    Ok(out)
+}
+
+/// Undo `seal`. Fails when the key is wrong or the data was changed.
+pub fn open(key: &[u8; 32], aad: &[u8], sealed: &[u8]) -> io::Result<Vec<u8>> {
+    if sealed.len() < GCM_IV + GCM_TAG {
+        return Err(io::Error::other("AES-GCM: too short"));
+    }
+    let (iv, rest) = sealed.split_at(GCM_IV);
+    let (body, t) = rest.split_at(rest.len() - GCM_TAG);
+    let mut tag = [0u8; GCM_TAG];
+    tag.copy_from_slice(t);
+    aes_gcm(false, key, iv, aad, body, &mut tag)
+}
+
+/// PBKDF2-HMAC-SHA256 (only to check admin passwords saved by 0.0.13 and earlier).
 pub fn pbkdf2_sha256(pass: &[u8], salt: &[u8], iter: u32, out: &mut [u8]) -> io::Result<()> {
     let ok = unsafe {
         PKCS5_PBKDF2_HMAC(
@@ -309,6 +412,10 @@ pub struct CertInfo {
     pub issuer: String,
     pub not_before: String,
     pub not_after: String,
+    /// Hostnames and IP addresses the certificate is for.
+    pub names: Vec<String>,
+    /// Seconds between the first and the last valid moment.
+    pub lifetime: i64,
 }
 
 impl Context {
@@ -334,6 +441,14 @@ impl Context {
                 return Err(openssl_err("private key does not match certificate"));
             }
             Ok(ctx)
+        }
+    }
+
+    /// Seconds until the certificate expires (negative when it has).
+    pub fn seconds_left(&self) -> i64 {
+        unsafe {
+            let x = SSL_CTX_get0_certificate(self.0);
+            if x.is_null() { 0 } else { time_diff(std::ptr::null(), X509_get0_notAfter(x)) }
         }
     }
 
@@ -368,9 +483,42 @@ impl Context {
                 issuer: name(X509_get_issuer_name(x)),
                 not_before: time(X509_get0_notBefore(x)),
                 not_after: time(X509_get0_notAfter(x)),
+                names: alt_names(x),
+                lifetime: time_diff(X509_get0_notBefore(x), X509_get0_notAfter(x)),
             }
         }
     }
+}
+
+/// Seconds from one time to another; null means now.
+unsafe fn time_diff(from: *const ASN1_TIME, to: *const ASN1_TIME) -> i64 {
+    let (mut days, mut secs) = (0, 0);
+    if ASN1_TIME_diff(&mut days, &mut secs, from, to) != 1 {
+        return 0;
+    }
+    days as i64 * 86_400 + secs as i64
+}
+
+/// Names from the subject alternative name extension, in order.
+unsafe fn alt_names(x: *const X509) -> Vec<String> {
+    let loc = X509_get_ext_by_NID(x, NID_SUBJECT_ALT_NAME, -1);
+    let b = BIO_new(BIO_s_mem());
+    if loc < 0 || b.is_null() {
+        BIO_free(b);
+        return Vec::new();
+    }
+    // Printed as "DNS:pc.lan, IP Address:10.0.0.5".
+    X509V3_EXT_print(b, X509_get_ext(x, loc), 0, 0);
+    let text = String::from_utf8_lossy(&bio_bytes(b)).into_owned();
+    BIO_free(b);
+    text.split(',')
+        .filter_map(|n| n.trim().split_once(':'))
+        .filter_map(|(kind, n)| match kind {
+            "DNS" => Some(n.to_string()),
+            "IP Address" => n.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The live, swappable server context plus metadata about where it came from.
@@ -392,6 +540,10 @@ impl Acceptor {
     pub fn info(&self) -> (CertInfo, String) {
         let g = self.current.read().unwrap();
         (g.1.clone(), g.2.clone())
+    }
+
+    pub fn seconds_left(&self) -> i64 {
+        self.current.read().unwrap().0.seconds_left()
     }
 
     pub fn accept(&self, tcp: TcpStream) -> io::Result<TlsStream> {

@@ -30,7 +30,8 @@ fn main() {
     }
 
     // (ssl, crypto) static library names per platform, most common first.
-    let names: &[(&str, &str)] = if os == "windows" {
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|e| e == "msvc");
+    let names: &[(&str, &str)] = if msvc {
         &[
             ("libssl_static", "libcrypto_static"), // Win64 OpenSSL 3.x
             ("libssl", "libcrypto"),               // vcpkg / self-built static
@@ -42,7 +43,7 @@ fn main() {
 
     for dir in &dirs {
         for (ssl, crypto) in names {
-            let (fs, fc) = if os == "windows" {
+            let (fs, fc) = if msvc {
                 (format!("{ssl}.lib"), format!("{crypto}.lib"))
             } else {
                 (format!("lib{ssl}.a"), format!("lib{crypto}.a"))
@@ -50,7 +51,7 @@ fn main() {
             if dir.join(&fs).is_file() && dir.join(&fc).is_file() {
                 // On Windows, a plain libssl.lib is usually an import library for
                 // the DLL; only accept it if it's big enough to be the real code.
-                if os == "windows" && *ssl == "libssl" && size(&dir.join(&fs)) < 200_000 {
+                if msvc && *ssl == "libssl" && size(&dir.join(&fs)) < 200_000 {
                     continue;
                 }
                 println!("cargo:rustc-link-search=native={}", dir.display());

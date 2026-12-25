@@ -34,7 +34,7 @@ use crate::store::{self, json_str, Results, Settings, SettingsStore, Val};
 use crate::tls::Acceptor;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const INDEX: &str = include_str!("../static/index.html");
@@ -56,6 +56,8 @@ const COOKIE: &str = "np_session";
 
 pub struct State {
     pub acceptor: Acceptor,
+    /// Held while the certificate files are being replaced.
+    pub cert_change: Mutex<()>,
     pub paths: Paths,
     pub auth: Auth,
     pub results: Results,
@@ -81,6 +83,30 @@ fn payload() -> &'static [u8] {
         }
         v
     })
+}
+
+/// Replaces the self-signed certificate before it expires, for as long as it is
+/// the one in use. New connections get the new one; open ones are not dropped.
+pub fn renew_certificate(state: Arc<State>) {
+    loop {
+        std::thread::sleep(Duration::from_secs(60));
+        let _change = state.cert_change.lock().unwrap();
+        let (info, source) = state.acceptor.info();
+        if source != certs::SELF_SIGNED || !certs::needs_renewal(&info, state.acceptor.seconds_left()) {
+            continue;
+        }
+        match certs::renew_self_signed(&state.paths, &info) {
+            Ok(ctx) => {
+                state.acceptor.swap(ctx, source);
+                info!("TLS: renewed the self-signed certificate for another {} days", certs::VALID_DAYS);
+            }
+            Err(e) => {
+                warn!("TLS: could not renew the self-signed certificate, trying again in an hour: {e}");
+                drop(_change);
+                std::thread::sleep(Duration::from_secs(3600));
+            }
+        }
+    }
 }
 
 pub fn serve(listener: TcpListener, port: u16, state: Arc<State>) {
@@ -432,12 +458,13 @@ fn cert_json(state: &State, host_hdr: &str) -> String {
         suggest.insert(1, h.to_ascii_lowercase());
     }
     format!(
-        "{{\"source\":{},\"subject\":{},\"issuer\":{},\"not_before\":{},\"not_after\":{},\"suggest\":[{}]}}",
+        "{{\"source\":{},\"subject\":{},\"issuer\":{},\"not_before\":{},\"not_after\":{},\"auto_renew\":{},\"suggest\":[{}]}}",
         json_str(&source),
         json_str(&i.subject),
         json_str(&i.issuer),
         json_str(&i.not_before),
         json_str(&i.not_after),
+        source == certs::SELF_SIGNED,
         suggest.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(",")
     )
 }
@@ -486,7 +513,7 @@ fn save_result(state: &State, req: &Request, peer: IpAddr, proto: &str) -> io::R
         num(q, "streams"),
         num(q, "dur"),
     );
-    state.results.append(&state.paths, &line)?;
+    state.results.append(&line)?;
     let host = names.best();
     info!(
         "result {} from {peer}{}: down {} Mbps, up {} Mbps, ping {} ms",
@@ -610,7 +637,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 } else {
                     let rows: Vec<String> = state
                         .results
-                        .recent(&state.paths, PUBLIC_HISTORY)
+                        .recent(PUBLIC_HISTORY)
                         .iter()
                         .map(|o| {
                             let mine = store::get(o, "ip").is_some_and(|v| v.as_str() == ip);
@@ -629,7 +656,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             }
             ("GET", p) if p.starts_with("/api/result/") => {
                 let found = store::normalize_id(&url_decode(&p["/api/result/".len()..]))
-                    .and_then(|id| state.results.find(&state.paths, &id).map(|o| (id, o)));
+                    .and_then(|id| state.results.find(&id).map(|o| (id, o)));
                 match found {
                     Some((id, o)) => {
                         let body = public_result(&o, &[("id", json_str(&store::display_id(&id)))]);
@@ -649,6 +676,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                         respond_x(r.get_mut(), "200 OK", "application/json", b"{\"ok\":true}", keep, &cookie)?
                     }
                     Err(LoginError::Wrong) => json_err(r.get_mut(), "401 Unauthorized", "Wrong username or password.", keep)?,
+                    Err(LoginError::NotSet) => json_err(r.get_mut(), "403 Forbidden", auth::NOT_SET, keep)?,
                     Err(LoginError::Locked(s)) => {
                         warn!("admin sign-in locked for {ip} after repeated wrong passwords");
                         json_err(r.get_mut(), "429 Too Many Requests", &locked_msg(s), keep)?
@@ -675,10 +703,10 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 json(r.get_mut(), "200 OK", &format!("{{\"user\":{}}}", json_str(auth::USER)), keep)?
             }
             ("GET", "/api/admin/results") => {
-                let rows: Vec<String> = state.results.recent(&state.paths, ADMIN_HISTORY).iter().map(|o| obj_json(o)).collect();
+                let rows: Vec<String> = state.results.recent(ADMIN_HISTORY).iter().map(|o| obj_json(o)).collect();
                 json(r.get_mut(), "200 OK", &format!("[{}]", rows.join(",")), keep)?
             }
-            ("DELETE", "/api/admin/results") => match state.results.clear(&state.paths) {
+            ("DELETE", "/api/admin/results") => match state.results.clear() {
                 Ok(()) => {
                     warn!("all results deleted by admin from {ip}");
                     json(r.get_mut(), "200 OK", "{\"ok\":true}", keep)?
@@ -710,8 +738,9 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 } else {
                     match state.auth.verify(&client, auth::USER, cur) {
                         Err(LoginError::Wrong) => json_err(r.get_mut(), "403 Forbidden", "Current password is wrong.", keep)?,
+                        Err(LoginError::NotSet) => json_err(r.get_mut(), "403 Forbidden", auth::NOT_SET, keep)?,
                         Err(LoginError::Locked(s)) => json_err(r.get_mut(), "429 Too Many Requests", &locked_msg(s), keep)?,
-                        Ok(()) => match state.auth.change_password(&state.paths, req.session(), new) {
+                        Ok(()) => match state.auth.change_password(req.session(), new) {
                             Ok(()) => {
                                 info!("admin password changed from {ip}");
                                 json(r.get_mut(), "200 OK", "{\"ok\":true}", keep)?
@@ -731,6 +760,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                     json_err(r.get_mut(), "413 Payload Too Large", "Upload larger than 1 MB.", false)?;
                     break;
                 }
+                let _change = state.cert_change.lock().unwrap();
                 match certs::install_upload(&state.paths, &body) {
                     Ok(ctx) => {
                         state.acceptor.swap(ctx, "uploaded".into());
@@ -744,6 +774,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             ("POST", "/api/admin/cert/selfsigned") => {
                 let f = read_form(&mut r, &req)?;
                 let names: Vec<String> = field(&f, "names").split([',', ' ', '\n']).map(str::to_string).collect();
+                let _change = state.cert_change.lock().unwrap();
                 match certs::clean_names(&names).map_err(io::Error::other).and_then(|n| certs::regenerate_self_signed(&state.paths, &n)) {
                     Ok((ctx, source)) => {
                         state.acceptor.swap(ctx, source);
@@ -754,15 +785,18 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                     Err(e) => json_err(r.get_mut(), "400 Bad Request", &e.to_string(), keep)?,
                 }
             }
-            ("DELETE", "/api/admin/cert") => match certs::reset_to_self_signed(&state.paths) {
-                Ok((ctx, source)) => {
-                    state.acceptor.swap(ctx, source);
-                    info!("TLS: reverted to self-signed certificate from {ip}");
-                    let body = cert_json(state, &req.host);
-                    json(r.get_mut(), "200 OK", &body, keep)?
+            ("DELETE", "/api/admin/cert") => {
+                let _change = state.cert_change.lock().unwrap();
+                match certs::reset_to_self_signed(&state.paths) {
+                    Ok((ctx, source)) => {
+                        state.acceptor.swap(ctx, source);
+                        info!("TLS: reverted to self-signed certificate from {ip}");
+                        let body = cert_json(state, &req.host);
+                        json(r.get_mut(), "200 OK", &body, keep)?
+                    }
+                    Err(e) => json_err(r.get_mut(), "500 Internal Server Error", &e.to_string(), keep)?,
                 }
-                Err(e) => json_err(r.get_mut(), "500 Internal Server Error", &e.to_string(), keep)?,
-            },
+            }
 
             _ => {
                 if req.has_body() {

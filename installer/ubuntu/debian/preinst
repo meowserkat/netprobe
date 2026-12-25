@@ -1,0 +1,19 @@
+#!/bin/sh
+# Takes over from a netprobe set up by hand, as the README of 0.0.13 and earlier
+# described: that service file would win from the one in this package.
+set -e
+
+unit=/etc/systemd/system/netprobe.service
+if [ "$1" = install ] && [ -f "$unit" ] && grep -q '^ExecStart=/usr/local/bin/netprobe ' "$unit"; then
+    echo "Replacing the netprobe service that was set up by hand (its file is kept as $unit.old)."
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now netprobe.service || true
+    fi
+    mv "$unit" "$unit.old"
+    # The old service kept its data here, with a link from /var/lib/netprobe.
+    if [ -L /var/lib/netprobe ] && [ -d /var/lib/private/netprobe ]; then
+        rm /var/lib/netprobe
+        mv /var/lib/private/netprobe /var/lib/netprobe
+    fi
+fi
+exit 0
