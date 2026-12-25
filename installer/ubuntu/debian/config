@@ -18,9 +18,10 @@ while :; do
     db_input critical netprobe/password-again || true
     db_go || true
     db_get netprobe/password-again
+    second=$RET # every db_ command sets RET
     db_set netprobe/password-again ""
     db_fset netprobe/password-again seen false
-    if [ "$first" = "$RET" ] && [ "${#first}" -ge 8 ]; then
+    if [ "$first" = "$second" ] && [ "${#first}" -ge 8 ]; then
         break
     fi
     db_set netprobe/password ""

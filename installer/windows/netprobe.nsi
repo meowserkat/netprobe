@@ -114,7 +114,7 @@ Section "netprobe"
   ; Stop a running service first, so its program can be replaced.
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
-  File "${STAGE}/netprobe.exe"
+  File "${STAGE}\netprobe.exe"
   DetailPrint "Stopping netprobe if it is running..."
   nsExec::ExecToStack '"$PLUGINSDIR\netprobe.exe" service stop "$INSTDIR\netprobe.exe"'
   Pop $0
@@ -127,9 +127,9 @@ Section "netprobe"
   ${EndIf}
 
   SetOutPath "$INSTDIR"
-  File "${STAGE}/netprobe.exe"
-  File "${STAGE}/README.md"
-  File "${STAGE}/CHANGELOG.md"
+  File "${STAGE}\netprobe.exe"
+  File "${STAGE}\README.md"
+  File "${STAGE}\CHANGELOG.md"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   WriteINIStr "$SMPROGRAMS\netprobe.url" "InternetShortcut" "URL" "${URL}"

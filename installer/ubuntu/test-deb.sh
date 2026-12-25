@@ -67,6 +67,32 @@ grep -q '^scrypt\$' "$data/admin-password" || fail "password hash"
 save
 if grep -q '"ip"' "$data/results.enc"; then fail "results not encrypted"; fi
 
+step "asks for the password on a terminal, and again when it is too short"
+apt-get purge -y netprobe
+python3 - "$deb" <<'END'
+import os, pty, select, sys
+pid, fd = pty.fork()
+if pid == 0:
+    os.environ["DEBIAN_FRONTEND"] = "readline"
+    os.execvp("dpkg", ["dpkg", "-i", sys.argv[1]])
+answers = ["short", "short", "typed password", "typed password"]
+while True:
+    if select.select([fd], [], [], 3 if answers else 30)[0]:
+        try:
+            os.write(1, os.read(fd, 4096))
+        except OSError:
+            break
+    elif answers:
+        os.write(fd, (answers.pop(0) + "\n").encode())
+    else:
+        os.kill(pid, 15)
+        sys.exit("FAILED: still asking")
+END
+up
+can_sign_in "typed password" "password typed during the install"
+pw="typed password"
+save
+
 step "certificate"
 cert=$(openssl s_client -connect localhost:9000 </dev/null 2>/dev/null | openssl x509 -noout -startdate -enddate | cut -d= -f2)
 days=$(( ($(date -d "$(tail -n1 <<<"$cert")" +%s) + 1 - $(date -d "$(head -n1 <<<"$cert")" +%s)) / 86400 ))

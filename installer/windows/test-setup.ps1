@@ -110,4 +110,44 @@ Install $null
 if ((Login '') -ne 403) { Fail 'sign-in without a password' }
 Uninstall
 Remove-Item -Recurse -Force $data, 'C:\ProgramData\netprobe-other-user-*'
+
+Step 'the setup window asks for the password, and refuses one that is too short'
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, string l);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+'@
+$zero = [IntPtr]::Zero
+function Windows($parent, $class) {
+    $w = [Win.Api]::FindWindowEx($parent, $zero, $class, $null)
+    while ($w -ne $zero) { $w; $w = [Win.Api]::FindWindowEx($parent, $w, $class, $null) }
+}
+function Dialogs { Windows $zero '#32770' | Where-Object { $id = 0; [void][Win.Api]::GetWindowThreadProcessId($_, [ref]$id); $id -eq $gui.Id } }
+function Edits { Windows $main '#32770' | ForEach-Object { Windows $_ 'Edit' } }
+function WaitFor($what, $check) {
+    for ($i = 0; $i -lt 120; $i++) { $r = @(& $check); if ($r) { return $r }; Start-Sleep -Milliseconds 500 }
+    Fail "waited too long for $what"
+}
+function Press($window) { [void][Win.Api]::PostMessage($window, 0x111, [IntPtr]1, $zero) } # its default button
+function TypePassword($text) { Edits | ForEach-Object { [void][Win.Api]::SendMessage($_, 0xC, $zero, $text) } }
+
+$gui = Start-Process -PassThru $Setup
+$main = (WaitFor 'the setup window' { Dialogs })[0]
+Start-Sleep 1
+Press $main
+if ((WaitFor 'the password page' { Edits }).Count -ne 2) { Fail 'expected two password fields' }
+TypePassword 'short'
+Press $main
+$box = (WaitFor 'the message about a short password' { Dialogs | Where-Object { $_ -ne $main } })[0]
+Press $box
+Start-Sleep 1
+TypePassword 'typed password'
+Press $main
+WaitFor 'the service' { (Get-Service netprobe -ErrorAction SilentlyContinue).Status -eq 'Running' } | Out-Null
+Start-Sleep 3
+if ((Login 'typed password') -ne 200) { Fail 'password typed in setup does not work' }
+Stop-Process $gui # on its last page, which would open the browser
+Uninstall
+Remove-Item -Recurse -Force $data
 'All setup checks passed.'
