@@ -120,8 +120,8 @@ Add-Type -Namespace Win -Name Api -MemberDefinition @'
 '@
 $zero = [IntPtr]::Zero
 function Windows($parent, $class) {
-    $w = [Win.Api]::FindWindowEx($parent, $zero, $class, $null)
-    while ($w -ne $zero) { $w; $w = [Win.Api]::FindWindowEx($parent, $w, $class, $null) }
+    $w = [Win.Api]::FindWindowEx($parent, $zero, $class, [NullString]::Value)
+    while ($w -ne $zero) { $w; $w = [Win.Api]::FindWindowEx($parent, $w, $class, [NullString]::Value) }
 }
 function Dialogs { Windows $zero '#32770' | Where-Object { $id = 0; [void][Win.Api]::GetWindowThreadProcessId($_, [ref]$id); $id -eq $gui.Id } }
 function Edits { Windows $main '#32770' | ForEach-Object { Windows $_ 'Edit' } }
