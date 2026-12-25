@@ -15,8 +15,8 @@ Both installers register a service that starts with the computer, ask for the ad
 
 | | Windows 10/11 (64-bit) | Ubuntu 22.04 or newer (64-bit PC) |
 |---|---|---|
-| Download | [netprobe-setup.exe](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-setup.exe) | [netprobe-ubuntu.deb](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-ubuntu.deb) |
-| Install or update | Open it. If Windows SmartScreen appears, choose **More info**, then **Run anyway**: the file isn't signed. | `sudo apt install ./netprobe-ubuntu.deb` |
+| Download | [netprobe-setup.zip](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-setup.zip) | [netprobe-ubuntu.deb](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-ubuntu.deb) |
+| Install or update | Extract the zip and open `netprobe-setup.exe`. If Windows SmartScreen appears, choose **More info**, then **Run anyway**: the file isn't signed. | `sudo apt install ./netprobe-ubuntu.deb` |
 | Data | `C:\ProgramData\netprobe` | `/var/lib/netprobe` |
 | Service account | `NT SERVICE\netprobe` | `netprobe` |
 | Log | `C:\ProgramData\netprobe\netprobe.log` | `journalctl -u netprobe` |
@@ -81,7 +81,7 @@ cd netprobe
 powershell -ExecutionPolicy Bypass -File .\build-release.ps1
 ```
 
-This produces `dist\netprobe\netprobe.exe` and `dist\netprobe-windows.zip`, and `dist\netprobe-setup.exe` if [NSIS 3](https://nsis.sourceforge.io) is installed.
+This produces `dist\netprobe\netprobe.exe` and `dist\netprobe-windows.zip`, and `dist\netprobe-setup.zip` if [NSIS 3](https://nsis.sourceforge.io) is installed.
 
 If OpenSSL is installed somewhere else, set `$env:OPENSSL_DIR = "D:\path\to\OpenSSL-Win64"` first. Windows Firewall asks to allow netprobe the first time it runs; allow it on private networks.
 

@@ -5,6 +5,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-25
+
+### Changed
+- The Windows setup program is published as `netprobe-setup.zip` instead of `netprobe-setup.exe`, for computers that block `.exe` downloads. Extract it and open `netprobe-setup.exe`.
+
 ## [0.0.14] - 2026-12-25
 
 ### Added

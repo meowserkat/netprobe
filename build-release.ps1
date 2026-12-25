@@ -5,7 +5,7 @@
 # Output (same names every release, so it can be unzipped over the last one):
 #   dist\netprobe\netprobe.exe      the program: copy this one file to any Windows 10/11 PC
 #   dist\netprobe-windows.zip       the same folder, zipped
-#   dist\netprobe-setup.exe         setup program (when NSIS 3 is installed: https://nsis.sourceforge.io)
+#   dist\netprobe-setup.zip         setup program, zipped because many PCs block .exe downloads (when NSIS 3 is installed: https://nsis.sourceforge.io)
 #
 # Build machine needs: Rust (https://rustup.rs) and the full "Win64 OpenSSL v3"
 # (https://slproweb.com/products/Win32OpenSSL.html). Machines that only RUN
@@ -44,8 +44,9 @@ if (Test-Path $nsis) {
     & $nsis /V2 "/DVERSION=$version" "/DSTAGE=$PWD\$out" 'installer\windows\netprobe.nsi'
     if ($LASTEXITCODE -ne 0) { throw "building the setup program failed" }
     Move-Item 'installer\windows\netprobe-setup.exe' dist
+    Compress-Archive -Path 'dist\netprobe-setup.exe' -DestinationPath 'dist\netprobe-setup.zip' -Force
 } else {
-    Write-Host "Skipped dist\netprobe-setup.exe: NSIS is not installed (https://nsis.sourceforge.io)."
+    Write-Host "Skipped dist\netprobe-setup.zip: NSIS is not installed (https://nsis.sourceforge.io)."
 }
 
 & "$out\netprobe.exe" --version
