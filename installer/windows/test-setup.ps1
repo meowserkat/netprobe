@@ -12,9 +12,10 @@ $data = 'C:\ProgramData\netprobe'
 $pw = 'it''s a "new" $pass'
 
 function Fail($m) {
-    "FAILED: $m"
-    sc.exe query netprobe
-    Get-Content "$data\netprobe.log" -ErrorAction SilentlyContinue
+    # Write-Host, because the output of a function that is part of an expression isn't shown.
+    Write-Host "FAILED: $m"
+    sc.exe query netprobe | Out-Host
+    Get-Content "$data\netprobe.log" -ErrorAction SilentlyContinue | Out-Host
     exit 1
 }
 function Step($m) { "--- $m" }
@@ -129,21 +130,24 @@ function WaitFor($what, $check) {
     for ($i = 0; $i -lt 120; $i++) { $r = @(& $check); if ($r) { return $r }; Start-Sleep -Milliseconds 500 }
     Fail "waited too long for $what"
 }
-function Press($window) { [void][Win.Api]::PostMessage($window, 0x111, [IntPtr]1, $zero) } # its default button
+function PressNext { [void][Win.Api]::PostMessage($main, 0x111, [IntPtr]1, $zero) }
+function CloseBox($window) { [void][Win.Api]::PostMessage($window, 0x10, $zero, $zero) }
 function TypePassword($text) { Edits | ForEach-Object { [void][Win.Api]::SendMessage($_, 0xC, $zero, $text) } }
 
 $gui = Start-Process -PassThru $Setup
 $main = (WaitFor 'the setup window' { Dialogs })[0]
 Start-Sleep 1
-Press $main
+PressNext
 if ((WaitFor 'the password page' { Edits }).Count -ne 2) { Fail 'expected two password fields' }
 TypePassword 'short'
-Press $main
+PressNext
+Write-Host 'password page: ok'
 $box = (WaitFor 'the message about a short password' { Dialogs | Where-Object { $_ -ne $main } })[0]
-Press $box
+CloseBox $box
+Write-Host 'short password refused: ok'
 Start-Sleep 1
 TypePassword 'typed password'
-Press $main
+PressNext
 WaitFor 'the service' { (Get-Service netprobe -ErrorAction SilentlyContinue).Status -eq 'Running' } | Out-Null
 Start-Sleep 3
 if ((Login 'typed password') -ne 200) { Fail 'password typed in setup does not work' }
