@@ -12,11 +12,13 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 
 - **0.0.15 is released** (2026-12-25) and on `main`. No netprobe pull requests are open.
 - Downloads: [netprobe-latest](https://github.com/meowserkat/claude-projects/releases/tag/netprobe-latest)
-  (sign in to GitHub first). 0.0.15 is the same program as 0.0.14; only the Windows installer became a zip.
+  (the repo is public, so no sign-in is needed). 0.0.15 is the same program as 0.0.14; only the Windows installer became a zip.
 - GitHub Actions passes on Windows and Ubuntu: unit tests, then a real install, update, crash restart and uninstall.
 - The Windows release contains OpenSSL 3.6.5, the newest 3.6 release on 2026-12-26.
+- **Installed on your PC:** updated from 0.0.14 to 0.0.15 on 2026-12-26. The service, pages, a download and the UDP
+  echo work from that PC, and the settings and certificate were kept.
 - **Not confirmed:**
-  - An installed copy on your own PC. The Windows tests run on GitHub's Windows machines.
+  - On your PC: signing in to the admin page and the saved results after the update, and access from another computer.
   - The Docker image. There is no record of it ever being built.
   - Why the share link once vanished after a test (0.0.7). It was never reproduced. Since 0.0.8 the page shows the
     reason and a **Try again** button if saving fails.
@@ -53,8 +55,8 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 
 ## Next steps
 
-1. Install 0.0.15 on your PC if it isn't there yet. Close any netprobe window first, because both use port 9000. To
-   keep old results and the password, follow "Moving from a copy you started yourself" in the README.
+1. **Done 2026-12-26:** install 0.0.15 on your PC. Still to check: sign in at `/admin`, look at the Results tab, and
+   run a test from another computer.
 2. Upload a trusted certificate, if you have one, to stop the browser warnings.
 3. Add the two missing version tags (0.0.14 and later are in place):
 
@@ -122,4 +124,4 @@ Paths are from the root of the repo. netprobe began in this project, so every fi
 | `netprobe/static/login.html` | Changed |
 | `netprobe/static/result.html` | Changed |
 | `netprobe/static/ui.css` | **New** |
-| `netprobe/HANDOFF.md` | **New**, not in the repo yet |
+| `netprobe/HANDOFF.md` | **New** |
