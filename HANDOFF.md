@@ -45,7 +45,8 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 
 ## Making a release
 
-1. Raise the patch version in `Cargo.toml` and `Cargo.lock`, and add a `CHANGELOG.md` entry.
+1. Raise the patch version in `Cargo.toml` and `Cargo.lock`, and add a `CHANGELOG.md` entry with its link at the end of
+   the file.
 2. Open a pull request. GitHub builds and tests both installers.
 3. Merge it. GitHub publishes the release and creates the version tag; no manual tag is needed.
 
@@ -68,7 +69,8 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
    ```
 
 4. Build and test the Docker image.
-5. Fix the version links at the end of `CHANGELOG.md`: they point to `example.invalid` and stop at 0.0.11.
+5. **Done 2026-12-26:** fix the version links at the end of `CHANGELOG.md`. Versions before 0.0.11 have no link, because
+   they were never in this repo.
 
 **Ideas, not agreed:** sign the Windows installer so SmartScreen stops warning; measure real packet loss in the
 browser with WebRTC, which is hard without crates.
