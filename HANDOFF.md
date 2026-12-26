@@ -59,16 +59,9 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 1. **Done 2026-12-26:** install 0.0.15 on your PC. Still to check: sign in at `/admin`, look at the Results tab, and
    run a test from another computer.
 2. Upload a trusted certificate, if you have one, to stop the browser warnings.
-3. Add the two missing version tags (0.0.14 and later are in place):
-
-   ```powershell
-   git fetch origin
-   git tag netprobe-v0.0.12 4b0f3f7
-   git tag netprobe-v0.0.13 ad68d21
-   git push origin netprobe-v0.0.12 netprobe-v0.0.13
-   ```
-
-4. Build and test the Docker image.
+3. **Done 2026-12-26:** add the version tags `netprobe-v0.0.12` and `netprobe-v0.0.13`. Every version from 0.0.12 on has one.
+4. **On hold:** build and test the Docker image. Your PC has no Docker. GitHub Actions could do it instead, because its
+   Ubuntu machines include Docker.
 5. **Done 2026-12-26:** fix the version links at the end of `CHANGELOG.md`. Versions before 0.0.11 have no link, because
    they were never in this repo.
 
