@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-12-27
+
 ### Fixed
 - The admin page and its CSV export include every saved result, not only the newest 10,000.
 - Probe loss no longer reads high on slow links, where probes used to queue in the browser.
@@ -216,7 +218,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Expect: 100-continue` support for uploads.
 - Dockerfile, systemd unit, README.
 
-[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.15...HEAD
+[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.16...HEAD
+[0.0.16]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.15...netprobe-v0.0.16
 [0.0.15]: https://github.com/meowserkat/claude-projects/compare/netprobe-v0.0.14...netprobe-v0.0.15
 [0.0.14]: https://github.com/meowserkat/claude-projects/compare/ad68d21...netprobe-v0.0.14
 [0.0.13]: https://github.com/meowserkat/claude-projects/compare/4b0f3f7...ad68d21
