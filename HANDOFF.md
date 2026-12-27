@@ -6,7 +6,7 @@ Updated 2026-12-27, for version 0.0.16. [README.md](README.md) covers install, s
 **Goal:** a self-hosted speed test and packet loss server for an internal network, as one Rust program with nothing
 else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docker should keep working.
 **Repo:** [meowserkat/netprobe](https://github.com/meowserkat/netprobe) (public). It was the `netprobe/` folder of
-`meowserkat/claude-projects` up to 0.0.15; the tags and changelog links for 0.0.14 and earlier are still there.
+`meowserkat/claude-projects` up to 0.0.15; that repository has since been deleted.
 
 ## Current status
 
