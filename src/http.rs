@@ -51,7 +51,6 @@ const MAX_CHUNK_LINE: usize = 1024;
 const MAX_FORM: u64 = 64 * 1024;
 const MAX_CERT_UPLOAD: u64 = 1024 * 1024;
 const PUBLIC_HISTORY: usize = 200;
-const ADMIN_HISTORY: usize = 10_000;
 const COOKIE: &str = "np_session";
 
 pub struct State {
@@ -223,11 +222,12 @@ fn read_line<R: BufRead>(r: &mut R, line: &mut String, max: usize, until: Instan
         }
         out.extend_from_slice(&buf[..n]);
         r.consume(n);
-        if n == 0 || end.is_some() {
-            break;
-        }
+        // Checked for complete lines too, or one short line at a time never times out.
         if Instant::now() > until {
             return Err(bad("request too slow"));
+        }
+        if n == 0 || end.is_some() {
+            break;
         }
     }
     line.push_str(std::str::from_utf8(&out).map_err(|_| bad("not UTF-8"))?);
@@ -409,8 +409,8 @@ fn query_param<'a>(q: &'a str, key: &str) -> Option<&'a str> {
 }
 
 fn head<W: Write>(w: &mut W, status: &str, ctype: &str, len: u64, keep: bool, extra: &str) -> io::Result<()> {
-    write!(
-        w,
+    // One write: on TLS, `write!` straight to `w` sends a record per fragment.
+    let head = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {ctype}\r\n\
          Content-Length: {len}\r\n\
@@ -420,7 +420,8 @@ fn head<W: Write>(w: &mut W, status: &str, ctype: &str, len: u64, keep: bool, ex
          {extra}\
          Connection: {}\r\n\r\n",
         if keep { "keep-alive" } else { "close" }
-    )
+    );
+    w.write_all(head.as_bytes())
 }
 
 fn respond<W: Write>(w: &mut W, status: &str, ctype: &str, body: &[u8], keep: bool) -> io::Result<()> {
@@ -562,7 +563,6 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 json_err(r.get_mut(), "403 Forbidden", "Requests from other web sites or apps are not allowed.", false)?;
                 break;
             }
-            ("OPTIONS", _) => respond(r.get_mut(), "204 No Content", "text/plain", b"", keep)?,
 
             // ---- pages ----
             ("GET", "/") | ("GET", "/index.html") => html(r.get_mut(), INDEX, keep)?,
@@ -703,7 +703,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 json(r.get_mut(), "200 OK", &format!("{{\"user\":{}}}", json_str(auth::USER)), keep)?
             }
             ("GET", "/api/admin/results") => {
-                let rows: Vec<String> = state.results.recent(ADMIN_HISTORY).iter().map(|o| obj_json(o)).collect();
+                let rows: Vec<String> = state.results.recent(usize::MAX).iter().map(|o| obj_json(o)).collect();
                 json(r.get_mut(), "200 OK", &format!("[{}]", rows.join(",")), keep)?
             }
             ("DELETE", "/api/admin/results") => match state.results.clear() {
@@ -843,6 +843,88 @@ mod tests {
         // Used to overflow and pass the limit.
         let e = body("1\r\na\r\nffffffffffffffff\r\naaaa", 5).unwrap_err();
         assert_eq!(e.to_string(), "body too large");
+    }
+
+    #[test]
+    fn late_header_lines_are_refused() {
+        let past = Instant::now();
+        std::thread::sleep(Duration::from_millis(2));
+        assert!(read_line(&mut "X: y\r\n".as_bytes(), &mut String::new(), 100, past).is_err());
+    }
+
+    #[test]
+    fn headers_go_out_in_one_write() {
+        struct Count(u32);
+        impl Write for Count {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.0 += 1;
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = Count(0);
+        head(&mut w, "200 OK", "text/plain", 0, true, "").unwrap();
+        assert_eq!(w.0, 1);
+    }
+
+    struct Fake<'a>(&'a [u8], &'a mut Vec<u8>);
+    impl Read for Fake<'_> {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            self.0.read(b)
+        }
+    }
+    impl Write for Fake<'_> {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.1.write(b)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn admin_api_needs_sign_in() {
+        let dir = std::env::temp_dir().join(format!("netprobe-test-http-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        certs::create_data_dir(&dir).unwrap();
+        let paths = Paths { dir: dir.clone() };
+        auth::write_password(&paths, "pw123456").unwrap();
+        let (ctx, source) = certs::self_signed_context(&paths).unwrap();
+        let state = State {
+            acceptor: Acceptor::new(ctx, source),
+            cert_change: Mutex::new(()),
+            auth: Auth::new(Paths { dir: dir.clone() }, auth::load_hash(&paths)),
+            results: Results::open(&paths).unwrap(),
+            settings: SettingsStore(Default::default()),
+            resolver: Resolver::new(),
+            conns: Connections::new(),
+            saves: Rate::new(),
+            max_download: 0,
+            udp_port: 0,
+            paths,
+        };
+        let status = |line: &str, headers: &str| {
+            let req = format!("{line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+            let mut out = Vec::new();
+            handle(Fake(req.as_bytes(), &mut out), IpAddr::from([10, 0, 0, 1]), "TLSv1.3", &state).unwrap();
+            String::from_utf8_lossy(&out).split(' ').nth(1).unwrap().to_string()
+        };
+        for line in [
+            "GET /api/admin/results",
+            "DELETE /api/admin/results",
+            "GET /api/admin/cert",
+            "POST /api/admin/cert",
+            "DELETE /api/admin/cert",
+            "POST /api/admin/password",
+            "POST /api/admin/settings",
+        ] {
+            assert_eq!(status(line, ""), "401", "{line}");
+        }
+        let basic = format!("Authorization: Basic {}\r\n", auth::b64encode(b"admin:pw123456"));
+        assert_eq!(status("GET /api/admin/results", &basic), "200");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

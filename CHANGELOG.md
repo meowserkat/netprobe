@@ -5,6 +5,20 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Fixed
+- The admin page and its CSV export include every saved result, not only the newest 10,000.
+- Probe loss no longer reads high on slow links, where probes used to queue in the browser.
+- A test no longer hangs when the network drops during download or upload.
+- A result saved after a power cut is no longer lost along with the half-written one before it.
+- `netprobe client` accepts IPv6 addresses.
+
+### Changed
+- `--admin-password` needs at least 8 characters, like every other way of setting the password. netprobe doesn't start with a shorter one.
+- Looking up results reads the file line by line, and each reply's headers are sent in one write.
+
+### Security
+- The 20-second limit on request headers now also stops a client that sends them one short line at a time.
+
 ## [0.0.15] - 2026-12-25
 
 ### Changed
@@ -202,7 +216,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Expect: 100-continue` support for uploads.
 - Dockerfile, systemd unit, README.
 
-[Unreleased]: https://github.com/meowserkat/claude-projects/compare/netprobe-v0.0.15...HEAD
+[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.15...HEAD
 [0.0.15]: https://github.com/meowserkat/claude-projects/compare/netprobe-v0.0.14...netprobe-v0.0.15
 [0.0.14]: https://github.com/meowserkat/claude-projects/compare/ad68d21...netprobe-v0.0.14
 [0.0.13]: https://github.com/meowserkat/claude-projects/compare/4b0f3f7...ad68d21

@@ -40,7 +40,7 @@ fn usage() -> ! {
            --udp ADDR             UDP packet-loss echo responder   (default 0.0.0.0:9001)\n  \
            --data-dir DIR         certificates, admin password, results (default ./data; installed: the service's folder)\n  \
            --cert FILE --key FILE PEM certificate/key to use if none has been uploaded\n  \
-           --admin-password PW    set the admin password (default: generated on first start)\n  \
+           --admin-password PW    set the admin password, 8+ characters (default: generated on first start)\n  \
            --max-download-mb N    cap per download request         (default 2048)\n\
          \n\
          CLIENT:\n  \
@@ -144,7 +144,13 @@ fn main() {
                 _ => usage(),
             };
             let has_port = target.rsplit_once(':').is_some_and(|(h, p)| p.parse::<u16>().is_ok() && (!h.contains(':') || h.ends_with(']')));
-            let target = if has_port { target } else { format!("{target}:9001") };
+            let target = if has_port {
+                target
+            } else if target.parse::<std::net::Ipv6Addr>().is_ok() {
+                format!("[{target}]:9001")
+            } else {
+                format!("{target}:9001")
+            };
             let cfg = udp::ClientConfig {
                 count: flag(&args, "--count", 1000),
                 interval_ms: flag(&args, "--interval-ms", 10),

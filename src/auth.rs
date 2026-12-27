@@ -110,6 +110,9 @@ pub enum Origin {
 /// service waits for one to be set instead.
 pub fn init_password(p: &Paths, flag: Option<String>, service: bool) -> io::Result<(Option<String>, Origin)> {
     if let Some(pw) = flag.filter(|s| !s.is_empty()) {
+        if pw.chars().count() < MIN_PASSWORD {
+            return Err(io::Error::other(format!("--admin-password needs at least {MIN_PASSWORD} characters")));
+        }
         let h = hash_password(&pw)?;
         certs::write_private(&p.password(), h.as_bytes())?;
         return Ok((Some(h), Origin::FromFlag));
@@ -380,6 +383,15 @@ mod tests {
         assert!(matches!(b.login("ip", "admin", ""), Err(LoginError::NotSet)));
         write_password(&a.paths, "now it is set").unwrap();
         assert!(b.login("ip", "admin", "now it is set").is_ok());
+        fs::remove_dir_all(&a.paths.dir).unwrap();
+    }
+
+    #[test]
+    fn short_password_flag_is_refused() {
+        let a = auth("short-flag", "pw123456");
+        let saved = load_hash(&a.paths);
+        assert!(init_password(&a.paths, Some("1234567".into()), false).is_err());
+        assert_eq!(load_hash(&a.paths), saved);
         fs::remove_dir_all(&a.paths.dir).unwrap();
     }
 

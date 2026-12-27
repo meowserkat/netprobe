@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -104,11 +104,19 @@ fn encode(buf: &mut [u8], sid: u64, seq: u32, ts: u64) {
     buf[24..28].copy_from_slice(&0u32.to_be_bytes());
 }
 
+/// A socket of the same family as the target; IPv4 when the name has both.
+fn connect(target: &str) -> io::Result<UdpSocket> {
+    let addrs: Vec<SocketAddr> = target.to_socket_addrs()?.collect();
+    let addr = *addrs.iter().find(|a| a.is_ipv4()).or(addrs.first()).ok_or_else(|| io::Error::other("no address for that name"))?;
+    let sock = UdpSocket::bind(if addr.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" })?;
+    sock.connect(addr)?;
+    Ok(sock)
+}
+
 pub fn client(target: &str, cfg: ClientConfig) -> io::Result<()> {
     let size = cfg.size.clamp(HDR, 1472);
     let count = cfg.count.clamp(1, QUERY - 1);
-    let sock = UdpSocket::bind("0.0.0.0:0")?;
-    sock.connect(target)?;
+    let sock = connect(target)?;
     sock.set_read_timeout(Some(Duration::from_millis(100)))?;
 
     let sid = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos() as u64
@@ -232,6 +240,15 @@ pub fn client(target: &str, cfg: ClientConfig) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn client_connects_over_both_families() {
+        assert!(connect("127.0.0.1:9001").is_ok());
+        // Some containers have no IPv6 at all.
+        if UdpSocket::bind("[::1]:0").is_ok() {
+            assert!(connect("[::1]:9001").is_ok());
+        }
+    }
 
     #[test]
     fn answers_probes_but_never_replies() {

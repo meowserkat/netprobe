@@ -3,9 +3,9 @@
 use crate::auth::{b64decode, b64encode};
 use crate::certs::{write_private, Paths};
 use crate::tls;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
@@ -272,7 +272,7 @@ impl Results {
 
     pub fn append(&self, line: &str) -> io::Result<()> {
         let _g = self.lock.lock().unwrap();
-        let line = encrypt(&self.key, line)?;
+        let mut line = encrypt(&self.key, line)?;
         match fs::metadata(&self.path) {
             Ok(m) if m.len() >= MAX_RESULTS_FILE => {
                 return Err(io::Error::other("result storage is full; an admin can export and clear the results"));
@@ -281,25 +281,44 @@ impl Results {
             // Holds IP addresses and computer names, so create it private.
             Err(_) => write_private(&self.path, b"")?,
         }
-        fs::OpenOptions::new().append(true).open(&self.path)?.write_all(line.as_bytes())
+        let mut f = fs::OpenOptions::new().read(true).append(true).open(&self.path)?;
+        // A half-written line (power cut) must not swallow this one.
+        if f.seek(SeekFrom::End(-1)).is_ok() {
+            let mut last = [0];
+            f.read_exact(&mut last)?;
+            if last != *b"\n" {
+                line.insert(0, '\n');
+            }
+        }
+        f.write_all(line.as_bytes())
     }
 
     /// Parsed results, newest first, at most `limit`.
     pub fn recent(&self, limit: usize) -> Vec<Vec<(String, Val)>> {
-        let text = self.read();
-        text.lines().rev().filter_map(|l| parse_flat(&decrypt(&self.key, l)?)).take(limit).collect()
+        let mut last = VecDeque::new();
+        for line in self.lines() {
+            if last.len() == limit {
+                last.pop_front();
+            }
+            last.push_back(line);
+        }
+        last.iter().rev().filter_map(|l| parse_flat(&decrypt(&self.key, l)?)).collect()
     }
 
     pub fn find(&self, id: &str) -> Option<Vec<(String, Val)>> {
         let needle = format!("\"id\":\"{id}\"");
-        let text = self.read();
-        let line = text.lines().rev().filter_map(|l| decrypt(&self.key, l)).find(|l| l.contains(&needle))?;
+        let line = self.lines().filter_map(|l| decrypt(&self.key, &l)).filter(|l| l.contains(&needle)).last()?;
         parse_flat(&line)
     }
 
-    fn read(&self) -> String {
-        let _g = self.lock.lock().unwrap();
-        read_lossy(&self.path).unwrap_or_default()
+    /// The saved lines, oldest first, one at a time so a big file isn't held in memory.
+    /// No lock: a line still being written fails to decrypt and is skipped.
+    fn lines(&self) -> impl Iterator<Item = String> {
+        fs::File::open(&self.path)
+            .ok()
+            .into_iter()
+            .flat_map(|f| BufReader::new(f).split(b'\n').map_while(Result::ok))
+            .map(|l| String::from_utf8_lossy(&l).into_owned())
     }
 
     pub fn clear(&self) -> io::Result<()> {
@@ -440,6 +459,7 @@ mod tests {
         assert_eq!(ids(&r), ["CCCCCCCC", "BBBBBBBB", "AAAAAAAA"]);
         assert_eq!(get(&r.find("BBBBBBBB").unwrap(), "ip").unwrap().as_str(), "10.0.0.7");
         assert!(r.find("DDDDDDDD").is_none());
+        assert_eq!(r.recent(2).len(), 2);
         assert!(!fs::read_to_string(p.results()).unwrap().contains("10.0.0.7"));
 
         // A changed line is ignored, the rest still reads.
@@ -455,6 +475,10 @@ mod tests {
         assert!(fs::read_dir(&p.dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("results-unreadable-")));
         r.append(&line("EEEEEEEE")).unwrap();
         assert_eq!(ids(&Results::open(&p).unwrap()), ["EEEEEEEE"]);
+        // A half-written line costs only itself.
+        fs::OpenOptions::new().append(true).open(p.results()).unwrap().write_all(b"half").unwrap();
+        r.append(&line("FFFFFFFF")).unwrap();
+        assert_eq!(ids(&r), ["FFFFFFFF", "EEEEEEEE"]);
         r.clear().unwrap();
         assert!(ids(&r).is_empty());
         fs::remove_dir_all(&p.dir).unwrap();
