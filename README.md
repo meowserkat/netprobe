@@ -115,7 +115,7 @@ Open `https://<server>:9000/`. On first start netprobe:
 2026-11-08 16:27:42.584  INFO Generated admin password (user 'admin'): kq7m-x3bt-9hwe-p2rf
 ```
 
-Sign in at `https://<server>:9000/admin` and change the password under **Account**. To choose the password yourself instead, start with `--admin-password "..."`. Forgot it? Run this in the same folder; a running netprobe uses the new password right away:
+Sign in at `https://<server>:9000/admin` and change the password under **Account**. To choose the password yourself instead, start with `--admin-password "..."` (8 characters or more). Forgot it? Run this in the same folder; a running netprobe uses the new password right away:
 
 ```sh
 netprobe reset-password            # prints a new random password

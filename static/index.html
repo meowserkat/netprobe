@@ -305,7 +305,8 @@ async function throughput(kind, secs, streams, worker) {
   active(kind); $('phase').textContent = kind === 'down' ? 'Download' : 'Upload';
   let bytes = 0, stop = false; const add = n => { bytes += n; };
   const t0 = performance.now(), loaded = [], samples = [];
-  const workers = Array.from({ length: streams }, () => worker(add, () => stop));
+  const ac = new AbortController(); // ends transfers that have stopped receiving data
+  const workers = Array.from({ length: streams }, () => worker(add, () => stop, ac.signal));
   const pinger = (async () => { await sleep(1000); while (!stop) { const r = await ping(3000); if (r != null && !stop) { loaded.push(r); latPts.push({ t: (performance.now() - tStart) / 1000, v: r }); } await sleep(200); } })();
   let last = 0, lastT = t0, ewma = 0;
   while (performance.now() - t0 < secs * 1000) {
@@ -317,7 +318,7 @@ async function throughput(kind, secs, streams, worker) {
     timeline.push({ k: kind, t: (now - tStart) / 1000, v: mbps });
     setGauge(ewma, kind); setStat(kind, `${fmtSpeed(ewma)}<small>${uLabel()}</small>`); drawTimeline(); drawSparks();
   }
-  stop = true;
+  stop = true; ac.abort();
   await Promise.allSettled([...workers, pinger]);
   samples.sort((a, b) => a - b);
   const trimmed = samples.slice(Math.floor(samples.length * .1), Math.ceil(samples.length * .9));
@@ -329,13 +330,12 @@ async function throughput(kind, secs, streams, worker) {
   return result;
 }
 
-const downloadWorker = async (add, stopped) => {
+const downloadWorker = async (add, stopped, signal) => {
   while (!stopped()) {
-    const ac = new AbortController();
     try {
-      const res = await fetch('/download?bytes=' + 512 * 1024 * 1024 + '&r=' + Math.random(), { cache: 'no-store', signal: ac.signal });
+      const res = await fetch('/download?bytes=' + 512 * 1024 * 1024 + '&r=' + Math.random(), { cache: 'no-store', signal });
       const rd = res.body.getReader();
-      for (;;) { const { done, value } = await rd.read(); if (done) break; add(value.length); if (stopped()) { ac.abort(); break; } }
+      for (;;) { const { done, value } = await rd.read(); if (done) break; add(value.length); if (stopped()) break; }
     } catch { if (!stopped()) await sleep(100); }
   }
 };
@@ -346,30 +346,38 @@ function uploadBlob() {
   for (let o = 0; o < chunk.length; o += 65536) crypto.getRandomValues(chunk.subarray(o, o + 65536));
   return upBlob = new Blob(Array(32).fill(chunk));
 }
-const uploadWorker = (add, stopped) => new Promise(resolve => {
+const uploadWorker = (add, stopped, signal) => new Promise(resolve => {
   const blob = uploadBlob();
   const once = () => {
     if (stopped()) return resolve();
     const x = new XMLHttpRequest(); let prev = 0;
     x.open('POST', '/upload?r=' + Math.random());
     x.upload.onprogress = e => { add(e.loaded - prev); prev = e.loaded; if (stopped()) x.abort(); };
-    x.onloadend = once; x.send(blob);
+    const cancel = () => x.abort();
+    signal.addEventListener('abort', cancel);
+    // After a failure, wait a little instead of hammering the server.
+    x.onloadend = () => { signal.removeEventListener('abort', cancel); if (x.status === 200) once(); else setTimeout(once, 100); };
+    x.send(blob);
   };
   once();
 });
 
 async function lossTest(count = 200, intervalMs = 25, timeout = 1000) {
   active('loss'); $('phase').textContent = 'Probe loss'; $('unit').textContent = '% lost';
-  let lost = 0, done = 0; const rtts = [], jobs = []; probes = [];
+  let lost = 0, done = 0; const rtts = [], waiting = new Set(); probes = [];
   for (let i = 0; i < count; i++) {
-    jobs.push(ping(timeout).then(r => {
+    // A browser runs only 6 requests at once. A queued probe would time out and look lost.
+    while (waiting.size >= 5) await Promise.race(waiting);
+    const job = ping(timeout).then(r => {
       done++; probes[i] = r; if (r == null) lost++; else rtts.push(r);
       $('big').textContent = (lost / done * 100).toFixed(1);
       setStat('loss', `${(lost / done * 100).toFixed(1)}<small>%</small>`, `${done}/${count} probes`);
-    }));
+      waiting.delete(job);
+    });
+    waiting.add(job);
     await sleep(intervalMs);
   }
-  await Promise.all(jobs);
+  await Promise.all(waiting);
   R.loss = lost / count * 100; drawSparks();
   const cls = R.loss === 0 ? 'ok' : R.loss < 1 ? 'warn' : 'bad';
   setStat('loss', `<span class="${cls}">${R.loss.toFixed(R.loss ? 1 : 0)}</span><small>%</small>`, `${lost}/${count} lost · p95 ${fmtMs(pct(rtts, .95))} ms`);
