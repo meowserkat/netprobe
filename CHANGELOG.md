@@ -220,8 +220,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 [Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.16...HEAD
 [0.0.16]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.15...netprobe-v0.0.16
-[0.0.15]: https://github.com/meowserkat/claude-projects/compare/netprobe-v0.0.14...netprobe-v0.0.15
-[0.0.14]: https://github.com/meowserkat/claude-projects/compare/ad68d21...netprobe-v0.0.14
-[0.0.13]: https://github.com/meowserkat/claude-projects/compare/4b0f3f7...ad68d21
-[0.0.12]: https://github.com/meowserkat/claude-projects/compare/46b0d9c...4b0f3f7
-[0.0.11]: https://github.com/meowserkat/claude-projects/tree/46b0d9c/netprobe
+[0.0.15]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.14...netprobe-v0.0.15
+[0.0.14]: https://github.com/meowserkat/netprobe/compare/f1f603a...netprobe-v0.0.14
+[0.0.13]: https://github.com/meowserkat/netprobe/compare/b36f205...f1f603a
+[0.0.12]: https://github.com/meowserkat/netprobe/compare/8345384...b36f205
+[0.0.11]: https://github.com/meowserkat/netprobe/tree/8345384
