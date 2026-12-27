@@ -54,7 +54,7 @@ Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
 Depends: libc6 (>= $glibc), adduser, debconf (>= 0.5) | debconf-2.0, init-system-helpers (>= 1.54)
 Section: net
 Priority: optional
-Homepage: https://github.com/meowserkat/claude-projects/tree/main/netprobe
+Homepage: https://github.com/meowserkat/netprobe
 Description: self-hosted speed test and packet loss server
  A web page on https port 9000 that measures download, upload, latency and
  jitter to this computer, and a UDP echo on port 9001 for packet loss tests.

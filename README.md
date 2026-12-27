@@ -15,7 +15,7 @@ Both installers register a service that starts with the computer, ask for the ad
 
 | | Windows 10/11 (64-bit) | Ubuntu 22.04 or newer (64-bit PC) |
 |---|---|---|
-| Download | [netprobe-setup.zip](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-setup.zip) | [netprobe-ubuntu.deb](https://github.com/meowserkat/claude-projects/releases/download/netprobe-latest/netprobe-ubuntu.deb) |
+| Download | [netprobe-setup.zip](https://github.com/meowserkat/netprobe/releases/download/netprobe-latest/netprobe-setup.zip) | [netprobe-ubuntu.deb](https://github.com/meowserkat/netprobe/releases/download/netprobe-latest/netprobe-ubuntu.deb) |
 | Install or update | Extract the zip and open `netprobe-setup.exe`. If Windows SmartScreen appears, choose **More info**, then **Run anyway**: the file isn't signed. | `sudo apt install ./netprobe-ubuntu.deb` |
 | Data | `C:\ProgramData\netprobe` | `/var/lib/netprobe` |
 | Service account | `NT SERVICE\netprobe` | `netprobe` |

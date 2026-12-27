@@ -1,5 +1,7 @@
 # netprobe handoff
 
+> Moved to `meowserkat/netprobe`. The project is now the repository root; paths below that start with `netprobe/` and the `claude-projects` repo line are from before the move.
+
 Written 2026-12-26 from the "Speedtest - Self Hosted" project, for version 0.0.15. [README.md](README.md) covers
 install, settings and the API, and [CHANGELOG.md](CHANGELOG.md) covers every version. This file covers why things
 are the way they are, and what's left.
@@ -11,7 +13,7 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 ## Current status
 
 - **0.0.15 is released** (2026-12-25) and on `main`. No netprobe pull requests are open.
-- Downloads: [netprobe-latest](https://github.com/meowserkat/claude-projects/releases/tag/netprobe-latest)
+- Downloads: [netprobe-latest](https://github.com/meowserkat/netprobe/releases/tag/netprobe-latest)
   (the repo is public, so no sign-in is needed). 0.0.15 is the same program as 0.0.14; only the Windows installer became a zip.
 - GitHub Actions passes on Windows and Ubuntu: unit tests, then a real install, update, crash restart and uninstall.
 - The Windows release contains OpenSSL 3.6.5, the newest 3.6 release on 2026-12-26.

@@ -1,6 +1,6 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: netprobe
-Source: https://github.com/meowserkat/claude-projects
+Source: https://github.com/meowserkat/netprobe
 
 Files: *
 Copyright: netprobe authors

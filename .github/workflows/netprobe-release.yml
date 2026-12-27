@@ -1,0 +1,165 @@
+# Builds, tests and publishes the netprobe installers.
+#
+# Pull requests: build and test only.
+# main: also publishes a release when the version in Cargo.toml has none yet, so raising
+# the version is what publishes. Each version gets two releases with the same files:
+#   netprobe-v<version>   kept for good
+#   netprobe-latest       replaced every time, so the download links in the README never change
+# To run it by hand: Actions tab -> "netprobe release" -> Run workflow.
+
+name: netprobe release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netprobe-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      build: ${{ steps.v.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          build=true
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] &&
+             gh release view "netprobe-v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            build=false
+            echo "netprobe $version is already released. Change the version in Cargo.toml to publish a new one."
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  ubuntu:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Built on 22.04, so the package runs on that release and every newer one.
+      - name: Test and build on Ubuntu 22.04
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src ubuntu:22.04 bash -euc '
+            apt-get update -q
+            DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends ca-certificates curl gcc libc6-dev libssl-dev binutils xz-utils
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+            cargo test --locked
+            ./build-release.sh
+          '
+          sudo chown -R "$USER" dist target
+          dpkg-deb --info dist/netprobe-ubuntu.deb
+
+      - name: Test the package
+        timeout-minutes: 10
+        run: sudo ./installer/ubuntu/test-deb.sh dist/netprobe-ubuntu.deb
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ubuntu
+          path: |
+            dist/netprobe-ubuntu.deb
+            dist/netprobe-linux.tar.gz
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Tools
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress | Out-Null }
+          $ssl = "$env:ProgramFiles\OpenSSL", "$env:ProgramFiles\OpenSSL-Win64" | Where-Object { Test-Path "$_\lib\VC\x64\MT\libcrypto_static.lib" }
+          if (-not $ssl) { choco install openssl -y --no-progress; $ssl = "$env:ProgramFiles\OpenSSL-Win64" }
+          & "$(@($ssl)[0])\bin\openssl.exe" version
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build
+        run: ./build-release.ps1
+
+      - name: Test the setup program
+        timeout-minutes: 10
+        run: |
+          # The file people download, so the zip is tested too.
+          Expand-Archive dist/netprobe-setup.zip "$env:RUNNER_TEMP/setup"
+          ./installer/windows/test-setup.ps1 "$env:RUNNER_TEMP/setup/netprobe-setup.exe"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: |
+            dist/netprobe-setup.zip
+            dist/netprobe-windows.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [version, ubuntu, windows]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Source zip, release notes and checksums
+        run: |
+          git archive --format=zip --prefix=netprobe/ -o dist/netprobe.zip HEAD
+          (cd dist && sha256sum netprobe* > SHA256SUMS && cat SHA256SUMS)
+          {
+            echo "**Which file do I need?**"
+            echo "- Windows 10/11: \`netprobe-setup.zip\`. Extract it, open \`netprobe-setup.exe\` and follow the steps. It also updates an older version."
+            echo "- Ubuntu 22.04 or newer: \`netprobe-ubuntu.deb\`. Install it with \`sudo apt install ./netprobe-ubuntu.deb\`."
+            echo "- Without installing: \`netprobe-windows.zip\` or \`netprobe-linux.tar.gz\`"
+            echo "- Source code: \`netprobe.zip\`"
+            echo
+            # This version's section of the changelog.
+            awk -v v="[$VERSION]" '/^## /{on = ($2 == v)} on' CHANGELOG.md
+          } > notes.md
+          cat notes.md
+
+      - name: Publish
+        run: |
+          gh release create "netprobe-v$VERSION" dist/* --target "$GITHUB_SHA" --latest=false \
+            --title "netprobe $VERSION" --notes-file notes.md
+          if gh release view netprobe-latest >/dev/null 2>&1; then
+            gh release upload netprobe-latest dist/* --clobber
+            # Files that are no longer published, such as the unzipped setup program of 0.0.14.
+            gh release view netprobe-latest --json assets --jq '.assets[].name' | while read -r name; do
+              [ -e "dist/$name" ] || gh release delete-asset netprobe-latest "$name" --yes
+            done
+            gh release edit netprobe-latest --title "netprobe (newest version: $VERSION)" --notes-file notes.md
+          else
+            gh release create netprobe-latest dist/* --target "$GITHUB_SHA" --latest=false \
+              --title "netprobe (newest version: $VERSION)" --notes-file notes.md
+          fi
