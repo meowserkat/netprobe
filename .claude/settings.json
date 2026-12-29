@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(*test-deb.sh*)",
+      "Bash(*test-setup.ps1*)",
+      "PowerShell(*test-deb.sh*)",
+      "PowerShell(*test-setup.ps1*)"
+    ]
+  }
+}
