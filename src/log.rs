@@ -27,10 +27,17 @@ pub fn debug_enabled() -> bool {
     *D.get_or_init(|| std::env::var_os("NETPROBE_DEBUG").is_some())
 }
 
+/// Messages can hold text from clients and DNS servers: without control characters it
+/// can't start a new line or control the terminal of whoever reads the log.
+fn clean(msg: std::fmt::Arguments) -> String {
+    msg.to_string().replace(char::is_control, "?")
+}
+
 pub fn write(level: Level, msg: std::fmt::Arguments) {
     if matches!(level, Level::Debug) && !debug_enabled() {
         return;
     }
+    let msg = clean(msg);
     let (name, col) = match level {
         Level::Info => (" INFO", "32"),
         Level::Warn => (" WARN", "33"),
@@ -210,6 +217,11 @@ mod tests {
     fn utc_conversion() {
         assert_eq!(utc_parts(0), (1970, 1, 1, 0, 0, 0));
         assert_eq!(utc_parts(1_794_000_000), (2026, 11, 6, 21, 20, 0));
+    }
+
+    #[test]
+    fn control_characters_are_replaced() {
+        assert_eq!(clean(format_args!("{} ü", "a\x1b[2J\r\nb\u{9b}")), "a?[2J??b? ü");
     }
 
     #[test]

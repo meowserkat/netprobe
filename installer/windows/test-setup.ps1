@@ -43,6 +43,17 @@ function Sids($path) {
     (Get-Acl -LiteralPath $path).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]).IdentityReference.Value | Sort-Object -Unique
 }
 
+Step 'an administrator''s data folder with a file from another user is not used'
+New-Item -ItemType Directory $data | Out-Null
+'planted' | Out-File "$data\admin-password"
+icacls $data /setowner '*S-1-5-32-544' | Out-Null
+icacls "$data\admin-password" /setowner Guest | Out-Null
+Install $pw
+if (-not (Test-Path 'C:\ProgramData\netprobe-other-user-*')) { Fail 'folder with a planted file not set aside' }
+if ((Login $pw) -ne 200) { Fail 'password from setup does not work' }
+Uninstall
+Remove-Item -Recurse -Force $data, 'C:\ProgramData\netprobe-other-user-*'
+
 Step 'a data folder planted by another user is not used'
 New-Item -ItemType Directory $data | Out-Null
 'planted' | Out-File "$data\admin-password"
@@ -152,6 +163,15 @@ WaitFor 'the service' { (Get-Service netprobe -ErrorAction SilentlyContinue).Sta
 Start-Sleep 3
 if ((Login 'typed password') -ne 200) { Fail 'password typed in setup does not work' }
 Stop-Process $gui # on its last page, which would open the browser
+
+Step 'deleting the data does not follow a link'
+$outside = New-Item -ItemType Directory "$env:TEMP\netprobe-outside"
+'keep' | Out-File "$outside\keep.txt"
+& $exe service stop
+New-Item -ItemType Junction "$data\link" -Target $outside | Out-Null
+& $exe service remove-data
+if ($LASTEXITCODE -ne 0 -or (Test-Path $data)) { Fail 'data not deleted' }
+if (-not (Test-Path "$outside\keep.txt")) { Fail 'deleted a file outside the data folder' }
 Uninstall
-Remove-Item -Recurse -Force $data
+Remove-Item -Recurse -Force $outside
 'All setup checks passed.'

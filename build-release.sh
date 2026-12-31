@@ -41,4 +41,4 @@ if command -v dpkg-deb >/dev/null 2>&1; then installer/ubuntu/build-deb.sh "$bin
 dist/netprobe/netprobe --version
 echo
 echo "Done: dist/netprobe/netprobe  and  dist/netprobe-$os.tar.gz"
-echo "On the other machine:  ./netprobe serve   then open https://localhost:9000/"
+echo "On the other machine:  ./netprobe serve   then open https://127.0.0.1:9000/"

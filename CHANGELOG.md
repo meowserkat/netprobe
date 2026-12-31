@@ -5,6 +5,44 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-31
+
+### Added
+- The certificate's SHA-256 fingerprint, in the log and on the Certificate tab, to compare with the one the browser shows.
+- `--trusted-proxy IP`: behind that reverse proxy, limits and results use the visitor's address from `X-Forwarded-For`.
+- `serve` takes the first admin password from the environment variable `NETPROBE_ADMIN_PASSWORD`.
+
+### Changed
+- A saved admin password is never replaced by `--admin-password`, which used to undo a newer one at every start. Use `reset-password` for that.
+- `--admin-password` and `reset-password --password` still work but warn: other users of the computer can read a command line.
+- Self-signed certificates keep their key when they renew.
+- An admin session works only from the address that signed in. You sign in once more after this update.
+- One address can save 500 results in a day, besides 60 in 10 minutes.
+- On Windows, netprobe doesn't start with a data folder that belongs to another user, and new data folders are open only to the account that runs netprobe.
+- netprobe doesn't start when another program has its port on the computer's IPv6 addresses.
+- With an uploaded or `--cert` certificate, browsers are told to use only `https://` for netprobe's name for 7 days. See the README if other web apps share the name.
+- Links on the server itself use `127.0.0.1` instead of `localhost`.
+- Building the setup program needs NSIS 3.11 or newer.
+- Building on Windows no longer looks for OpenSSL in `C:\OpenSSL-Win64`, a folder that any user can create. Set `OPENSSL_DIR` if yours is there.
+- Requests with unclear headers are refused: more than one length, line ends without a carriage return, or spaces around a header's name.
+
+### Security
+- Signing in while the password is being changed no longer leaves a session open, and a change on the admin page can't undo `reset-password`. Changing the password also replaces the session of the browser that did it.
+- A request body on a GET, HEAD or DELETE request is refused instead of being read as the next request.
+- Certificate and settings changes check the sign-in again once the whole request has arrived.
+- Another web app on the same name can't replace the sign-in cookie, or use a copy of it from another address.
+- When all connections are taken, the address with the most gives one up, so a few addresses can't keep everyone out.
+- One client can no longer use up the UDP test's sessions, the name lookups or the password checks, and looking up a result no longer reads the whole file.
+- Control characters are removed from log lines, and requests without a sign-in can't flood the log.
+- OpenSSL no longer loads its settings file, which on some builds another user could have created.
+- Private files on Windows can't be opened by others in the moment before their permissions are set.
+- The Windows installer checks the data folder before it creates the service.
+- Deleting the data while uninstalling no longer follows links in the folder, which could delete files elsewhere.
+- On Windows, no other program can take over netprobe's ports on a single address such as 127.0.0.1.
+- The Windows installer doesn't use a data folder that holds files from another user, and the folder can't be swapped while it is checked.
+- For IPv6, sign-in attempts, connections, saved results and UDP tests are also limited for a whole /48 network, so having many /64 networks no longer helps.
+- The CSV export also protects against formulas after a semicolon.
+
 ## [0.0.16] - 2026-12-27
 
 ### Fixed
@@ -218,7 +256,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Expect: 100-continue` support for uploads.
 - Dockerfile, systemd unit, README.
 
-[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.16...HEAD
+[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.17...HEAD
+[0.0.17]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.16...netprobe-v0.0.17
 [0.0.16]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.15...netprobe-v0.0.16
 [0.0.15]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.14...netprobe-v0.0.15
 [0.0.14]: https://github.com/meowserkat/netprobe/compare/f1f603a...netprobe-v0.0.14

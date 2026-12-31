@@ -130,6 +130,7 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-word}
       <dt>Issuer</dt><dd id="c-issuer">–</dd>
       <dt>Valid from</dt><dd id="c-from">–</dd>
       <dt>Expires</dt><dd id="c-to">–</dd>
+      <dt>Fingerprint</dt><dd id="c-fp" class="num">–</dd>
     </dl>
   </div>
   <div class="card">
@@ -155,7 +156,7 @@ dt{color:var(--mute)}dd{margin:0;word-break:break-word}
 <section id="t-account" hidden>
   <div class="card">
     <h2>Change admin password</h2>
-    <p class="note">Username is <b>admin</b>. Changing the password signs out every other session. Forgot it? Run <code>netprobe reset-password</code> on the server.</p>
+    <p class="note">Username is <b>admin</b>. Changing the password signs out every other browser. Forgot it? Run <code>netprobe reset-password</code> on the server.</p>
     <form id="pw-form">
       <input type="text" name="username" value="admin" autocomplete="username" hidden>
       <div class="field"><label for="pw-cur">Current password</label><input type="password" id="pw-cur" autocomplete="current-password" required></div>
@@ -296,7 +297,8 @@ $('refresh').onclick = loadResults;
 $('csv').onclick = () => {
   const cols = ['id', 'ts', 'time_utc', 'netbios', 'host', 'ip', 'down', 'up', 'down_peak', 'up_peak', 'ping', 'ping_min', 'ping_p90', 'jitter', 'loss', 'down_lat', 'up_lat', 'down_mb', 'up_mb', 'streams', 'dur', 'tls', 'ua'];
   // Text starting with = + - @ would run as a formula in Excel; a leading ' keeps it as text.
-  const cell = v => { v = typeof v === 'string' && /^[=+\-@\t\r]/.test(v) ? "'" + v : v == null ? '' : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+  // Excel splits at ; in many countries, so what follows one would be a cell of its own.
+  const cell = v => { if (typeof v === 'string') v = v.replace(/[;\t\r\n]+ */g, ' '); v = typeof v === 'string' && /^\s*[=+\-@]/.test(v) ? "'" + v : v == null ? '' : String(v); return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
   const q = $('q').value.trim(), rows = all.filter(r => matches(r, q));
   const lines = rows.map(r => cols.map(c => cell(c === 'id' ? dispId(r.id) : c === 'time_utc' ? new Date(r.ts * 1000).toISOString() : r[c])).join(','));
   const a = document.createElement('a');
@@ -326,7 +328,7 @@ $('w-save').onclick = async () => {
 /* ---------- certificate ---------- */
 function showCert(c) {
   $('c-src').textContent = c.source;
-  $('c-subject').textContent = c.subject || '–'; $('c-issuer').textContent = c.issuer || '–'; $('c-from').textContent = c.not_before || '–';
+  $('c-subject').textContent = c.subject || '–'; $('c-issuer').textContent = c.issuer || '–'; $('c-from').textContent = c.not_before || '–'; $('c-fp').textContent = c.fingerprint || '–';
   const days = Math.round((Date.parse(c.not_after) - Date.now()) / 864e5);
   $('c-to').innerHTML = esc(c.not_after || '–') + (isFinite(days) ? ` <span class="${days < 0 ? 'bad' : days < (c.auto_renew ? 1 : 21) ? 'warn' : 'ok'}">(${days < 0 ? 'expired' : days + ' days left'}${c.auto_renew ? ', renews automatically' : ''})</span>` : '');
   if (!$('ss-names').value) $('ss-names').value = (c.suggest || []).join('\n');

@@ -28,8 +28,8 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 |---|---|
 | Rust standard library only, plus OpenSSL called directly | No crates. The OpenSSL bindings are in `src/tls.rs`, and Windows API calls are also declared by hand. |
 | OpenSSL and the Windows C runtime are linked statically | The program runs on a PC with nothing installed. OpenSSL fixes arrive only by updating OpenSSL on the build machine and releasing again. |
-| Port 9000 for HTTPS, 9001 for the UDP echo | Plain HTTP on 9000 redirects to HTTPS. |
-| Self-signed certificates last 47 days and renew the day before they expire | No restart needed, but browsers warn again after each renewal. Uploaded certificates are never touched. |
+| Port 9000 for HTTPS, 9001 for the UDP echo | Plain HTTP on 9000 redirects to HTTPS. Listens on IPv4 only, but holds the port on IPv6 (`src/port.rs`) so no other local program can pose as netprobe there. |
+| Self-signed certificates last 47 days and renew the day before they expire | No restart needed and the key stays the same, but browsers warn again after each renewal. Uploaded certificates are never touched. |
 | No Let's Encrypt | It needs a public domain name. You decided against it on 2026-11-08. |
 | Pages are plain HTML, CSS and JavaScript built into the program | Evil Charts and Board UI are React libraries, so their look was recreated instead of using their code. Nothing loads from the internet. |
 | At most 5 browser streams | Browsers open 6 connections per server. The sixth is kept for measuring latency; without it, latency under load reads far too high. |
@@ -39,7 +39,7 @@ else to install. Windows 10/11 is the main target; Ubuntu, other Linux and Docke
 | No link to `/admin` on the speed test page | The address still works. |
 | Shared result links show only measurements and time | IP address, computer name and browser are for the admin only. |
 | The service runs under its own limited account | `NT SERVICE\netprobe` on Windows, `netprobe` on Ubuntu. |
-| Limits: 1,024 connections, 128 per address, 60 saved results per address in 10 minutes | Added after the 0.0.13 security review. Everyone behind one NAT or proxy shares an address. |
+| Limits: 1,024 connections, 128 per address, 60 saved results per address in 10 minutes and 500 in a day | Added after the 0.0.13 security review. When all connections are taken, the address with the most loses its oldest. Everyone behind one NAT shares an address; `--trusted-proxy` avoids that for a reverse proxy. |
 
 ## Making a release
 

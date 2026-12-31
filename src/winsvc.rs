@@ -5,7 +5,7 @@
 //! creates with the service. That account has no administrator rights: apart
 //! from what every user may do, it can only use its data folder.
 
-use crate::{auth, certs, tls, winacl};
+use crate::{auth, certs, port, tls, winacl};
 use std::ffi::c_void;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,8 +16,6 @@ use std::time::{Duration, Instant};
 
 const NAME: &str = "netprobe";
 const TITLE: &str = "netprobe speed test";
-/// Set by the setup program, so the password isn't visible on a command line.
-const PASSWORD_VAR: &str = "NETPROBE_ADMIN_PASSWORD";
 
 /// Where the service keeps its data.
 pub fn data_dir() -> PathBuf {
@@ -191,9 +189,8 @@ pub fn stop(exe: Option<&Path>) -> Result<(), String> {
 /// a password or key somebody else knows. Returns the new name of such a folder.
 fn prepare_data_dir(dir: &Path) -> io::Result<Option<PathBuf>> {
     let mut aside = None;
-    if let Ok(meta) = std::fs::symlink_metadata(dir) {
-        if meta.is_dir() && !meta.is_symlink() && winacl::owned_by_system(dir)? {
-            winacl::lock_folder(dir)?;
+    if std::fs::symlink_metadata(dir).is_ok() {
+        if winacl::lock_folder(dir)? {
             return Ok(None);
         }
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -211,6 +208,20 @@ pub fn install() -> Result<String, String> {
     let mut notes = String::new();
     stop(None)?;
 
+    // Before the service exists: it would start with Windows and use whatever is in the folder.
+    let dir = data_dir();
+    match prepare_data_dir(&dir) {
+        Ok(None) => {}
+        Ok(Some(aside)) => {
+            notes += &format!("{} or a file in it belonged to another Windows user, so it was not used. It is now {}.\n", dir.display(), aside.display())
+        }
+        Err(e) => {
+            // One from an earlier install.
+            sc(&["delete", NAME]);
+            return Err(format!("could not prepare {}, so there is no netprobe service now: {e}", dir.display()));
+        }
+    }
+
     let account = format!(r"NT SERVICE\{NAME}");
     let run = format!("\"{}\" serve --service", exe.display());
     let verb = if state().is_some() { "config" } else { "create" };
@@ -219,13 +230,9 @@ pub fn install() -> Result<String, String> {
     // Restart after a crash: after 5, 10 and then every 60 seconds.
     sc(&["failure", NAME, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/60000"]);
 
-    let dir = data_dir();
-    if let Some(aside) = prepare_data_dir(&dir).map_err(|e| format!("could not prepare {}: {e}", dir.display()))? {
-        notes += &format!("{} belonged to another Windows user, so it was not used. It is now {}.\n", dir.display(), aside.display());
-    }
     let paths = certs::Paths { dir };
     if auth::load_hash(&paths).is_none() && !paths.token().exists() {
-        match std::env::var(PASSWORD_VAR) {
+        match std::env::var(auth::PASSWORD_VAR) {
             Ok(pw) if pw.chars().count() >= auth::MIN_PASSWORD => {
                 auth::write_password(&paths, &pw).map_err(|e| format!("could not save the admin password: {e}"))?
             }
@@ -244,7 +251,7 @@ pub fn install() -> Result<String, String> {
         notes += "The Windows Firewall rule could not be added. Allow netprobe.exe on private networks yourself.\n";
     }
 
-    if std::net::TcpListener::bind("0.0.0.0:9000").is_err() || std::net::UdpSocket::bind("0.0.0.0:9001").is_err() {
+    if port::tcp("0.0.0.0:9000").is_err() || port::udp("0.0.0.0:9001").is_err() || port::hold_ipv6(9000).is_err() {
         return Err(format!(
             "port 9000 or 9001 is already in use, maybe by a netprobe window that is still open. \
              Close it, then start the service with: sc start {NAME}"
@@ -264,4 +271,18 @@ pub fn uninstall() -> Result<(), String> {
         need("remove the service", sc(&["delete", NAME]))?;
     }
     Ok(())
+}
+
+/// Delete all data. The uninstaller's own delete command would follow a link in the
+/// folder and delete what it points to, with administrator rights.
+pub fn remove_data() -> Result<(), String> {
+    let dir = data_dir();
+    remove_folder(&dir).map_err(|e| format!("could not delete {}: {e}", dir.display()))
+}
+
+pub fn remove_folder(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }

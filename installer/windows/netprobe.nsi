@@ -13,11 +13,16 @@ SetCompressor /SOLID lzma
 !include "nsDialogs.nsh"
 !include "x64.nsh"
 
+; In older versions a local user can replace files in the temporary folders that the setup
+; program and the uninstaller run from (CVE-2023-37378, CVE-2025-43715).
+!if ${NSIS_PACKEDVERSION} < 0x03011000
+  !error "NSIS 3.11 or newer is needed: https://nsis.sourceforge.io"
+!endif
 !ifndef VERSION
   !error "Give the version: /DVERSION=x.y.z"
 !endif
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\netprobe"
-!define URL "https://localhost:9000/"
+!define URL "https://127.0.0.1:9000/"
 !define MIN_PASSWORD 8
 
 Name "netprobe ${VERSION}"
@@ -172,6 +177,16 @@ Section "Uninstall"
   Pop $0
   Sleep 1000
 
+  ; An uninstall without questions keeps the data. RMDir /r would follow links in the folder.
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete the netprobe data in $APPDATA\netprobe (admin password, certificates, settings and all results)?$\r$\n$\r$\nChoose No to keep it for a later install." /SD IDNO IDNO keep
+    nsExec::ExecToStack '"$INSTDIR\netprobe.exe" service remove-data'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION "The netprobe data was not deleted:$\r$\n$1" /SD IDOK
+    ${EndIf}
+  keep:
+
   Delete "$INSTDIR\netprobe.exe"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\CHANGELOG.md"
@@ -179,9 +194,4 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\netprobe.url"
   DeleteRegKey HKLM "${UNKEY}"
-
-  ; An uninstall without questions keeps the data.
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete the netprobe data in $APPDATA\netprobe (admin password, certificates, settings and all results)?$\r$\n$\r$\nChoose No to keep it for a later install." /SD IDNO IDNO keep
-    RMDir /r "$APPDATA\netprobe"
-  keep:
 SectionEnd

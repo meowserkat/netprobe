@@ -3,7 +3,7 @@
 use crate::auth::{b64decode, b64encode};
 use crate::certs::{write_private, Paths};
 use crate::tls;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -207,7 +207,23 @@ const AAD: &[u8] = b"netprobe results v1";
 pub struct Results {
     path: PathBuf,
     key: [u8; 32],
-    lock: Mutex<()>,
+    index: Mutex<Index>,
+}
+
+/// Where the saved lines start, so that a lookup doesn't read and decrypt the whole file.
+#[derive(Default)]
+struct Index {
+    lines: Vec<u64>,
+    by_id: HashMap<String, u64>,
+}
+
+impl Index {
+    fn add(&mut self, at: u64, line: Option<&str>) {
+        self.lines.push(at);
+        if let Some(id) = line.and_then(parse_flat).as_ref().and_then(|o| get(o, "id")) {
+            self.by_id.insert(id.as_str().to_string(), at);
+        }
+    }
 }
 
 fn encrypt(key: &[u8; 32], line: &str) -> io::Result<String> {
@@ -245,8 +261,15 @@ impl Results {
                 k
             }
         };
-        let r = Results { path: p.results(), key, lock: Mutex::new(()) };
+        let r = Results { path: p.results(), key, index: Mutex::default() };
         r.import(&p.old_results())?;
+        let mut index = Index::default();
+        let mut at = 0;
+        for l in r.lines(0) {
+            index.add(at, decrypt(&r.key, &String::from_utf8_lossy(&l)).as_deref());
+            at += l.len() as u64 + 1;
+        }
+        *r.index.lock().unwrap() = index;
         Ok(r)
     }
 
@@ -271,8 +294,8 @@ impl Results {
     }
 
     pub fn append(&self, line: &str) -> io::Result<()> {
-        let _g = self.lock.lock().unwrap();
-        let mut line = encrypt(&self.key, line)?;
+        let mut index = self.index.lock().unwrap();
+        let mut sealed = encrypt(&self.key, line)?;
         match fs::metadata(&self.path) {
             Ok(m) if m.len() >= MAX_RESULTS_FILE => {
                 return Err(io::Error::other("result storage is full; an admin can export and clear the results"));
@@ -282,51 +305,59 @@ impl Results {
             Err(_) => write_private(&self.path, b"")?,
         }
         let mut f = fs::OpenOptions::new().read(true).append(true).open(&self.path)?;
+        let mut at = f.seek(SeekFrom::End(0))?;
         // A half-written line (power cut) must not swallow this one.
         if f.seek(SeekFrom::End(-1)).is_ok() {
             let mut last = [0];
             f.read_exact(&mut last)?;
             if last != *b"\n" {
-                line.insert(0, '\n');
+                sealed.insert(0, '\n');
+                at += 1;
             }
         }
-        f.write_all(line.as_bytes())
+        f.write_all(sealed.as_bytes())?;
+        index.add(at, Some(line));
+        Ok(())
     }
 
     /// Parsed results, newest first, at most `limit`.
     pub fn recent(&self, limit: usize) -> Vec<Vec<(String, Val)>> {
-        let mut last = VecDeque::new();
-        for line in self.lines() {
-            if last.len() == limit {
-                last.pop_front();
-            }
-            last.push_back(line);
-        }
-        last.iter().rev().filter_map(|l| parse_flat(&decrypt(&self.key, l)?)).collect()
+        let from = {
+            let lines = &self.index.lock().unwrap().lines;
+            if limit < lines.len() { lines[lines.len() - limit] } else { 0 }
+        };
+        let mut found: Vec<_> = self.lines(from).filter_map(|l| self.parse(&l)).collect();
+        found.reverse();
+        found
     }
 
     pub fn find(&self, id: &str) -> Option<Vec<(String, Val)>> {
-        let needle = format!("\"id\":\"{id}\"");
-        let line = self.lines().filter_map(|l| decrypt(&self.key, &l)).filter(|l| l.contains(&needle)).last()?;
-        parse_flat(&line)
+        let at = *self.index.lock().unwrap().by_id.get(id)?;
+        // Checked again, because the results may have been cleared in the meantime.
+        self.parse(&self.lines(at).next()?).filter(|o| get(o, "id").is_some_and(|v| v.as_str() == id))
     }
 
-    /// The saved lines, oldest first, one at a time so a big file isn't held in memory.
-    /// No lock: a line still being written fails to decrypt and is skipped.
-    fn lines(&self) -> impl Iterator<Item = String> {
+    fn parse(&self, line: &[u8]) -> Option<Vec<(String, Val)>> {
+        parse_flat(&decrypt(&self.key, &String::from_utf8_lossy(line))?)
+    }
+
+    /// The saved lines from a position on, oldest first, one at a time so a big file isn't
+    /// held in memory. No lock: a line still being written fails to decrypt and is skipped.
+    fn lines(&self, from: u64) -> impl Iterator<Item = Vec<u8>> {
         fs::File::open(&self.path)
+            .and_then(|mut f| f.seek(SeekFrom::Start(from)).map(|_| f))
             .ok()
             .into_iter()
             .flat_map(|f| BufReader::new(f).split(b'\n').map_while(Result::ok))
-            .map(|l| String::from_utf8_lossy(&l).into_owned())
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        let _g = self.lock.lock().unwrap();
+        let mut index = self.index.lock().unwrap();
         match fs::remove_file(&self.path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => *index = Index::default(),
         }
+        Ok(())
     }
 }
 
@@ -460,6 +491,7 @@ mod tests {
         assert_eq!(get(&r.find("BBBBBBBB").unwrap(), "ip").unwrap().as_str(), "10.0.0.7");
         assert!(r.find("DDDDDDDD").is_none());
         assert_eq!(r.recent(2).len(), 2);
+        assert_eq!(get(&r.recent(1)[0], "id").unwrap().as_str(), "CCCCCCCC");
         assert!(!fs::read_to_string(p.results()).unwrap().contains("10.0.0.7"));
 
         // A changed line is ignored, the rest still reads.
@@ -479,8 +511,15 @@ mod tests {
         fs::OpenOptions::new().append(true).open(p.results()).unwrap().write_all(b"half").unwrap();
         r.append(&line("FFFFFFFF")).unwrap();
         assert_eq!(ids(&r), ["FFFFFFFF", "EEEEEEEE"]);
+        // Found by position, both as saved and after a restart.
+        for r in [&r, &Results::open(&p).unwrap()] {
+            assert!(["EEEEEEEE", "FFFFFFFF"].iter().all(|id| get(&r.find(id).unwrap(), "id").unwrap().as_str() == *id));
+            assert_eq!(get(&r.recent(1)[0], "id").unwrap().as_str(), "FFFFFFFF");
+        }
         r.clear().unwrap();
-        assert!(ids(&r).is_empty());
+        assert!(ids(&r).is_empty() && r.find("EEEEEEEE").is_none());
+        r.append(&line("GGGGGGGG")).unwrap();
+        assert!(r.find("GGGGGGGG").is_some());
         fs::remove_dir_all(&p.dir).unwrap();
     }
 

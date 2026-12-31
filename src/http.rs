@@ -33,7 +33,7 @@ use crate::limits::{client_key, Connections, Rate};
 use crate::store::{self, json_str, Results, Settings, SettingsStore, Val};
 use crate::tls::Acceptor;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -51,7 +51,12 @@ const MAX_CHUNK_LINE: usize = 1024;
 const MAX_FORM: u64 = 64 * 1024;
 const MAX_CERT_UPLOAD: u64 = 1024 * 1024;
 const PUBLIC_HISTORY: usize = 200;
-const COOKIE: &str = "np_session";
+/// With this prefix browsers refuse a cookie of the same name that another app on this
+/// host or domain sets for a longer path or a whole domain.
+const COOKIE: &str = "__Host-np_session";
+/// Browsers then always use https:// for this name. A short time, because it covers every
+/// port of the name and can't be taken back once the certificate is no longer trusted.
+const HSTS: &str = "Strict-Transport-Security: max-age=604800\r\n";
 
 pub struct State {
     pub acceptor: Acceptor,
@@ -64,6 +69,10 @@ pub struct State {
     pub resolver: Arc<Resolver>,
     pub conns: Arc<Connections>,
     pub saves: Rate,
+    pub saves_per_day: Rate,
+    pub warnings: Rate,
+    /// Reverse proxy whose X-Forwarded-For header is believed.
+    pub trusted_proxy: Option<IpAddr>,
     pub max_download: u64,
     pub udp_port: u16,
 }
@@ -117,7 +126,8 @@ pub fn serve(listener: TcpListener, port: u16, state: Arc<State>) {
             continue;
         };
         let peer = tcp.peer_addr().map(|a| a.ip().to_canonical()).unwrap_or(IpAddr::from([0, 0, 0, 0]));
-        let Some(slot) = state.conns.open(peer) else { continue };
+        let tcp = Arc::new(tcp);
+        let Some(slot) = state.conns.open(peer, &tcp) else { continue };
         let state = state.clone();
         // thread::spawn would panic, and end netprobe, if the OS is out of threads.
         let started = std::thread::Builder::new().spawn(move || {
@@ -133,7 +143,7 @@ pub fn serve(listener: TcpListener, port: u16, state: Arc<State>) {
     }
 }
 
-fn connection(tcp: TcpStream, peer: IpAddr, state: Arc<State>, port: u16) -> io::Result<()> {
+fn connection(tcp: Arc<TcpStream>, peer: IpAddr, state: Arc<State>, port: u16) -> io::Result<()> {
     tcp.set_nodelay(true)?;
     tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
     tcp.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -144,7 +154,7 @@ fn connection(tcp: TcpStream, peer: IpAddr, state: Arc<State>, port: u16) -> io:
         return Ok(());
     }
     if first[0].is_ascii_uppercase() {
-        return redirect_plain(tcp, port);
+        return redirect_plain(&tcp, port);
     }
 
     let tls = state.acceptor.accept(tcp)?;
@@ -153,7 +163,7 @@ fn connection(tcp: TcpStream, peer: IpAddr, state: Arc<State>, port: u16) -> io:
     handle(tls, peer, &proto, &state)
 }
 
-fn redirect_plain(tcp: TcpStream, port: u16) -> io::Result<()> {
+fn redirect_plain(tcp: &TcpStream, port: u16) -> io::Result<()> {
     let mut r = BufReader::new(tcp);
     let Some(req) = read_request(&mut r)? else { return Ok(()) };
     let host = match req.host.find(']') {
@@ -177,6 +187,7 @@ struct Request {
     fetch_site: Option<String>,
     auth: String,
     cookie: String,
+    forwarded_for: String,
     user_agent: String,
     content_length: Option<u64>,
     chunked: bool,
@@ -203,6 +214,16 @@ impl Request {
             (None, None) => true,
         }
     }
+    /// The address the request came from. Behind the trusted proxy that is the last one in
+    /// X-Forwarded-For, which the proxy added itself; the client can make up the others.
+    fn client(&self, peer: IpAddr, trusted_proxy: Option<IpAddr>) -> IpAddr {
+        if trusted_proxy != Some(peer) {
+            return peer;
+        }
+        let last = self.forwarded_for.rsplit(',').next().unwrap_or("").trim();
+        let ip = last.parse().or_else(|_| last.parse::<SocketAddr>().map(|a| a.ip()));
+        ip.map_or(peer, |ip: IpAddr| ip.to_canonical())
+    }
     fn has_body(&self) -> bool {
         self.chunked || self.content_length.is_some_and(|n| n > 0)
     }
@@ -227,6 +248,10 @@ fn read_line<R: BufRead>(r: &mut R, line: &mut String, max: usize, until: Instan
             return Err(bad("request too slow"));
         }
         if n == 0 || end.is_some() {
+            // A proxy may not take a lone line feed for the end of a line.
+            if end.is_some() && !out.ends_with(b"\r\n") {
+                return Err(bad("bad line end"));
+            }
             break;
         }
     }
@@ -234,6 +259,16 @@ fn read_line<R: BufRead>(r: &mut R, line: &mut String, max: usize, until: Instan
     Ok(out.len())
 }
 
+/// Digits only: `parse` and `from_str_radix` also take a plus sign.
+fn number(s: &str, radix: u32) -> io::Result<u64> {
+    u64::from_str_radix(s, radix)
+        .ok()
+        .filter(|_| s.chars().all(|c| c.is_digit(radix)))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad length"))
+}
+
+/// Strict about line ends, header names and lengths. A reverse proxy that reads one of
+/// them differently could otherwise pass on a second request hidden in the first.
 fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
     // Wait for the first byte: an idle keep-alive connection isn't a slow one.
     if r.fill_buf()?.is_empty() {
@@ -261,47 +296,54 @@ fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
         fetch_site: None,
         auth: String::new(),
         cookie: String::new(),
+        forwarded_for: String::new(),
         user_agent: String::new(),
         content_length: None,
         chunked: false,
         keep_alive: version != "HTTP/1.0",
         expect_continue: false,
     };
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad headers");
     loop {
         line.clear();
         let n = read_line(r, &mut line, MAX_HEADER - total, until)?;
         total += n;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad headers"));
+            return Err(bad());
         }
-        let l = line.trim_end();
+        let l = line.strip_suffix("\r\n").ok_or_else(bad)?;
         if l.is_empty() {
             break;
         }
-        if let Some((k, v)) = l.split_once(':') {
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-            match k.as_str() {
-                "host" => req.host = v.to_string(),
-                "origin" => req.origin = Some(v.to_string()),
-                "sec-fetch-site" => req.fetch_site = Some(v.to_ascii_lowercase()),
-                "authorization" => req.auth = v.to_string(),
-                "cookie" => req.cookie = v.to_string(),
-                "user-agent" => req.user_agent = v.chars().take(300).collect(),
-                "content-length" => {
-                    req.content_length = Some(v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad content length"))?)
+        let (k, v) = l.split_once(':').ok_or_else(bad)?;
+        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_graphic()) || v.contains(['\r', '\0']) {
+            return Err(bad());
+        }
+        let (k, v) = (k.to_ascii_lowercase(), v.trim());
+        match k.as_str() {
+            "host" => req.host = v.to_string(),
+            "origin" => req.origin = Some(v.to_string()),
+            "sec-fetch-site" => req.fetch_site = Some(v.to_ascii_lowercase()),
+            "authorization" => req.auth = v.to_string(),
+            "cookie" => req.cookie = v.to_string(),
+            "x-forwarded-for" => req.forwarded_for = v.to_string(),
+            // Anyone can save one with a result, so leave out what takes up more space there.
+            "user-agent" => req.user_agent = v.chars().filter(|c| (' '..='~').contains(c) && *c != '<').take(300).collect(),
+            // One length only, given in one way.
+            "content-length" | "transfer-encoding" if req.chunked || req.content_length.is_some() => return Err(bad()),
+            "content-length" => req.content_length = Some(number(v, 10)?),
+            "transfer-encoding" if version == "HTTP/1.1" && v.eq_ignore_ascii_case("chunked") => req.chunked = true,
+            "transfer-encoding" => return Err(bad()),
+            "expect" => req.expect_continue = v.eq_ignore_ascii_case("100-continue"),
+            "connection" => {
+                let v = v.to_ascii_lowercase();
+                if v.contains("close") {
+                    req.keep_alive = false;
+                } else if v.contains("keep-alive") {
+                    req.keep_alive = true;
                 }
-                "transfer-encoding" => req.chunked = v.to_ascii_lowercase().contains("chunked"),
-                "expect" => req.expect_continue = v.eq_ignore_ascii_case("100-continue"),
-                "connection" => {
-                    let v = v.to_ascii_lowercase();
-                    if v.contains("close") {
-                        req.keep_alive = false;
-                    } else if v.contains("keep-alive") {
-                        req.keep_alive = true;
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
     }
     Ok(Some(req))
@@ -329,15 +371,14 @@ fn read_body<R: BufRead>(r: &mut R, req: &Request, limit: u64, mut sink: impl Fn
         loop {
             line.clear();
             read_line(r, &mut line, MAX_CHUNK_LINE, Instant::now() + HEADER_TIME)?;
-            let size = u64::from_str_radix(line.trim().split(';').next().unwrap_or("0"), 16)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
+            let size = number(line.split(';').next().unwrap_or("").trim_end(), 16)?;
             if size == 0 {
                 // Trailers, up to an empty line.
                 let (mut left, until) = (MAX_HEADER, Instant::now() + HEADER_TIME);
                 loop {
                     line.clear();
                     left -= read_line(r, &mut line, left, until)?;
-                    if line.trim().is_empty() {
+                    if line.is_empty() || line == "\r\n" {
                         return Ok(total);
                     }
                 }
@@ -348,6 +389,9 @@ fn read_body<R: BufRead>(r: &mut R, req: &Request, limit: u64, mut sink: impl Fn
             copy(r, size, &mut total)?;
             line.clear();
             read_line(r, &mut line, MAX_CHUNK_LINE, Instant::now() + HEADER_TIME)?;
+            if line != "\r\n" {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk"));
+            }
         }
     }
     let len = req.content_length.unwrap_or(0);
@@ -444,8 +488,13 @@ fn json_err<W: Write>(w: &mut W, status: &str, msg: &str, keep: bool) -> io::Res
 
 const PAGE_HEADERS: &str = "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n";
 
-fn html<W: Write>(w: &mut W, body: &str, keep: bool) -> io::Result<()> {
-    respond_x(w, "200 OK", "text/html; charset=utf-8", body.as_bytes(), keep, PAGE_HEADERS)
+fn html<W: Write>(w: &mut W, state: &State, body: &str, keep: bool) -> io::Result<()> {
+    let hsts = if state.acceptor.info().1 == certs::SELF_SIGNED { "" } else { HSTS };
+    respond_x(w, "200 OK", "text/html; charset=utf-8", body.as_bytes(), keep, &format!("{PAGE_HEADERS}{hsts}"))
+}
+
+fn session_cookie(token: &str) -> String {
+    format!("Set-Cookie: {COOKIE}={token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200\r\n")
 }
 
 fn cert_json(state: &State, host_hdr: &str) -> String {
@@ -459,12 +508,13 @@ fn cert_json(state: &State, host_hdr: &str) -> String {
         suggest.insert(1, h.to_ascii_lowercase());
     }
     format!(
-        "{{\"source\":{},\"subject\":{},\"issuer\":{},\"not_before\":{},\"not_after\":{},\"auto_renew\":{},\"suggest\":[{}]}}",
+        "{{\"source\":{},\"subject\":{},\"issuer\":{},\"not_before\":{},\"not_after\":{},\"fingerprint\":{},\"auto_renew\":{},\"suggest\":[{}]}}",
         json_str(&source),
         json_str(&i.subject),
         json_str(&i.issuer),
         json_str(&i.not_before),
         json_str(&i.not_after),
+        json_str(&i.fingerprint),
         source == certs::SELF_SIGNED,
         suggest.iter().map(|s| json_str(s)).collect::<Vec<_>>().join(",")
     )
@@ -532,6 +582,8 @@ fn locked_msg(secs: u64) -> String {
     format!("Too many failed attempts. Try again in {} minute(s).", secs.div_ceil(60))
 }
 
+const BUSY: &str = "Too many people are signing in right now. Try again in a moment.";
+
 fn obj_json(o: &[(String, Val)]) -> String {
     format!("{{{}}}", o.iter().map(|(k, v)| format!("{}:{}", json_str(k), v.to_json())).collect::<Vec<_>>().join(","))
 }
@@ -542,10 +594,12 @@ fn public_result(o: &[(String, Val)], extra: &[(&str, String)]) -> String {
 
 fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) -> io::Result<()> {
     let mut r = BufReader::with_capacity(CHUNK, stream);
-    let ip = peer.to_string();
-    let client = client_key(peer);
+    let connected = peer;
     while let Some(req) = read_request(&mut r)? {
         let keep = req.keep_alive;
+        let peer = req.client(connected, state.trusted_proxy);
+        let ip = peer.to_string();
+        let client = client_key(peer);
         if req.expect_continue {
             r.get_mut().write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
@@ -554,20 +608,33 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
         let changes = m != "GET" && (path.starts_with("/api/admin/") || path == "/api/results");
         let foreign = changes && !req.same_origin();
         let is_admin_api = path.starts_with("/api/admin/") && path != "/api/admin/login";
-        let session_ok = state.auth.session_valid(req.session());
-        let admin_ok = session_ok || (is_admin_api && !foreign && !req.auth.is_empty() && state.auth.check_basic(&client, &req.auth));
+        let session_ok = state.auth.session_valid(&client, req.session());
+        let basic = if !session_ok && is_admin_api && !foreign && !req.auth.is_empty() { state.auth.check_basic(&client, &req.auth) } else { None };
+        let admin_ok = session_ok || basic.is_some();
+        // To ask again after reading a body: the sender decides how long that takes, and the
+        // admin may have signed out or changed the password by then.
+        let still_admin = || state.auth.session_valid(&client, req.session()) || basic.as_deref().is_some_and(|h| state.auth.is_current(h));
 
         match (m, path) {
             _ if foreign => {
-                warn!("refused {m} {} from {ip}: sent by another web site or app", path.escape_debug());
+                if state.warnings.allow("foreign") {
+                    let short = |s: &str| s.escape_debug().take(200).collect::<String>();
+                    warn!("refused {} {} from {ip}: sent by another web site or app", short(m), short(path));
+                }
                 json_err(r.get_mut(), "403 Forbidden", "Requests from other web sites or apps are not allowed.", false)?;
+                break;
+            }
+            // Left unread, it would be taken for the next request, which a reverse proxy may
+            // have sent for somebody else.
+            _ if m != "POST" && req.has_body() => {
+                json_err(r.get_mut(), "400 Bad Request", "Only POST requests can have a body.", false)?;
                 break;
             }
 
             // ---- pages ----
-            ("GET", "/") | ("GET", "/index.html") => html(r.get_mut(), INDEX, keep)?,
-            ("GET", p) if p.starts_with("/r/") => html(r.get_mut(), RESULT, keep)?,
-            ("GET", "/admin") | ("GET", "/admin/") => html(r.get_mut(), if session_ok { ADMIN } else { LOGIN }, keep)?,
+            ("GET", "/") | ("GET", "/index.html") => html(r.get_mut(), state, INDEX, keep)?,
+            ("GET", p) if p.starts_with("/r/") => html(r.get_mut(), state, RESULT, keep)?,
+            ("GET", "/admin") | ("GET", "/admin/") => html(r.get_mut(), state, if session_ok { ADMIN } else { LOGIN }, keep)?,
             ("GET", "/ui.css") => respond(r.get_mut(), "200 OK", "text/css; charset=utf-8", UI_CSS.as_bytes(), keep)?,
             ("GET", "/charts.js") => respond(r.get_mut(), "200 OK", "text/javascript; charset=utf-8", CHARTS_JS.as_bytes(), keep)?,
 
@@ -618,8 +685,8 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 if req.has_body() {
                     read_body(&mut r, &req, MAX_FORM, |_| {})?;
                 }
-                if !state.saves.allow(peer) {
-                    json_err(r.get_mut(), "429 Too Many Requests", "too many results from this address; wait a few minutes", keep)?
+                if !(state.saves.allow(&client) && state.saves_per_day.allow(&client)) {
+                    json_err(r.get_mut(), "429 Too Many Requests", "too many results from this address; try again later", keep)?
                 } else {
                     match save_result(state, &req, peer, proto) {
                         Ok(body) => json(r.get_mut(), "201 Created", &body, keep)?,
@@ -672,13 +739,15 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                 match state.auth.login(&client, field(&f, "username").trim(), field(&f, "password")) {
                     Ok(tok) => {
                         info!("admin signed in from {ip}");
-                        let cookie = format!("Set-Cookie: {COOKIE}={tok}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200\r\n");
-                        respond_x(r.get_mut(), "200 OK", "application/json", b"{\"ok\":true}", keep, &cookie)?
+                        respond_x(r.get_mut(), "200 OK", "application/json", b"{\"ok\":true}", keep, &session_cookie(&tok))?
                     }
                     Err(LoginError::Wrong) => json_err(r.get_mut(), "401 Unauthorized", "Wrong username or password.", keep)?,
                     Err(LoginError::NotSet) => json_err(r.get_mut(), "403 Forbidden", auth::NOT_SET, keep)?,
+                    Err(LoginError::Busy) => json_err(r.get_mut(), "503 Service Unavailable", BUSY, keep)?,
                     Err(LoginError::Locked(s)) => {
-                        warn!("admin sign-in locked for {ip} after repeated wrong passwords");
+                        if state.warnings.allow("locked") {
+                            warn!("admin sign-in locked for {ip} after repeated wrong passwords");
+                        }
                         json_err(r.get_mut(), "429 Too Many Requests", &locked_msg(s), keep)?
                     }
                 }
@@ -715,6 +784,10 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             },
             ("POST", "/api/admin/settings") => {
                 let f = read_form(&mut r, &req)?;
+                if !still_admin() {
+                    json_err(r.get_mut(), "401 Unauthorized", "Sign in as admin first.", false)?;
+                    break;
+                }
                 let mut s = Settings {
                     hidden: store::parse_hidden(field(&f, "hidden")),
                     duration: field(&f, "duration").parse().unwrap_or(10),
@@ -739,11 +812,15 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                     match state.auth.verify(&client, auth::USER, cur) {
                         Err(LoginError::Wrong) => json_err(r.get_mut(), "403 Forbidden", "Current password is wrong.", keep)?,
                         Err(LoginError::NotSet) => json_err(r.get_mut(), "403 Forbidden", auth::NOT_SET, keep)?,
+                        Err(LoginError::Busy) => json_err(r.get_mut(), "503 Service Unavailable", BUSY, keep)?,
                         Err(LoginError::Locked(s)) => json_err(r.get_mut(), "429 Too Many Requests", &locked_msg(s), keep)?,
-                        Ok(()) => match state.auth.change_password(req.session(), new) {
-                            Ok(()) => {
+                        Ok(verified) => match state.auth.change_password(&verified, new) {
+                            Ok(hash) => {
                                 info!("admin password changed from {ip}");
-                                json(r.get_mut(), "200 OK", "{\"ok\":true}", keep)?
+                                // Every session has ended, this browser's too: give it a new one.
+                                let token = if session_ok { state.auth.new_session(&client, &hash).ok() } else { None };
+                                let cookie = token.map_or(String::new(), |t| session_cookie(&t));
+                                respond_x(r.get_mut(), "200 OK", "application/json", b"{\"ok\":true}", keep, &cookie)?
                             }
                             Err(e) => json_err(r.get_mut(), "500 Internal Server Error", &e.to_string(), keep)?,
                         },
@@ -760,6 +837,10 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
                     json_err(r.get_mut(), "413 Payload Too Large", "Upload larger than 1 MB.", false)?;
                     break;
                 }
+                if !still_admin() {
+                    json_err(r.get_mut(), "401 Unauthorized", "Sign in as admin first.", false)?;
+                    break;
+                }
                 let _change = state.cert_change.lock().unwrap();
                 match certs::install_upload(&state.paths, &body) {
                     Ok(ctx) => {
@@ -773,6 +854,10 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
             }
             ("POST", "/api/admin/cert/selfsigned") => {
                 let f = read_form(&mut r, &req)?;
+                if !still_admin() {
+                    json_err(r.get_mut(), "401 Unauthorized", "Sign in as admin first.", false)?;
+                    break;
+                }
                 let names: Vec<String> = field(&f, "names").split([',', ' ', '\n']).map(str::to_string).collect();
                 let _change = state.cert_change.lock().unwrap();
                 match certs::clean_names(&names).map_err(io::Error::other).and_then(|n| certs::regenerate_self_signed(&state.paths, &n)) {
@@ -815,6 +900,7 @@ fn handle<S: Read + Write>(stream: S, peer: IpAddr, proto: &str, state: &State) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::limits;
 
     #[test]
     fn forms() {
@@ -843,6 +929,41 @@ mod tests {
         // Used to overflow and pass the limit.
         let e = body("1\r\na\r\nffffffffffffffff\r\naaaa", 5).unwrap_err();
         assert_eq!(e.to_string(), "body too large");
+    }
+
+    #[test]
+    fn unclear_lengths_are_refused() {
+        let post = |h: &str| parse(&format!("POST / HTTP/1.1\r\n{h}\r\n\r\n"));
+        assert_eq!(post("content-length:5").unwrap().unwrap().content_length, Some(5));
+        assert!(post("Transfer-Encoding: Chunked").unwrap().unwrap().chunked);
+        for h in [
+            "Content-Length: +5",
+            "Content-Length: ",
+            "Content-Length: 5, 5",
+            "Content-Length: 5\r\nContent-Length: 5",
+            "Content-Length: 0\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: chunked\r\nContent-Length: 5",
+            "Transfer-Encoding: xchunked",
+            "Transfer-Encoding: chunked, identity",
+            "Transfer-Encoding: gzip",
+            "Content-Length : 5",
+            " Content-Length: 5",
+            "X: a\r\n Content-Length: 5",
+            "X: a\nContent-Length: 5",
+            "X: a\rContent-Length: 5",
+            "Content-Length",
+            ": 5",
+            " \r\nContent-Length: 5",
+        ] {
+            assert!(post(h).is_err(), "{h:?}");
+        }
+        assert!(parse("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
+        let req = post("Transfer-Encoding: chunked").unwrap().unwrap();
+        let body = |b: &str| read_body(&mut b.as_bytes(), &req, 9, |_| {});
+        assert_eq!(body("3;x=y\r\nabc\r\n0\r\n\r\n").unwrap(), 3);
+        for b in ["+3\r\nabc\r\n0\r\n\r\n", "\r\n\r\n", "3\nabc\r\n0\r\n\r\n", "3\r\nabcd\r\n0\r\n\r\n"] {
+            assert!(body(b).is_err(), "{b:?}");
+        }
     }
 
     #[test]
@@ -884,32 +1005,121 @@ mod tests {
         }
     }
 
-    #[test]
-    fn admin_api_needs_sign_in() {
-        let dir = std::env::temp_dir().join(format!("netprobe-test-http-{}", std::process::id()));
+    fn state(name: &str) -> State {
+        let dir = std::env::temp_dir().join(format!("netprobe-test-http-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         certs::create_data_dir(&dir).unwrap();
         let paths = Paths { dir: dir.clone() };
         auth::write_password(&paths, "pw123456").unwrap();
         let (ctx, source) = certs::self_signed_context(&paths).unwrap();
-        let state = State {
+        State {
             acceptor: Acceptor::new(ctx, source),
             cert_change: Mutex::new(()),
-            auth: Auth::new(Paths { dir: dir.clone() }, auth::load_hash(&paths)),
+            auth: Auth::new(Paths { dir }, auth::load_hash(&paths)),
             results: Results::open(&paths).unwrap(),
             settings: SettingsStore(Default::default()),
             resolver: Resolver::new(),
             conns: Connections::new(),
-            saves: Rate::new(),
+            saves: Rate::new(limits::SAVES),
+            saves_per_day: Rate::new(limits::SAVES_PER_DAY),
+            warnings: Rate::new(limits::WARNINGS),
+            trusted_proxy: None,
             max_download: 0,
             udp_port: 0,
             paths,
+        }
+    }
+
+    const PEER: [u8; 4] = [10, 0, 0, 1];
+
+    /// Everything the server answers to this input.
+    fn answer(state: &State, input: &str) -> String {
+        let mut out = Vec::new();
+        handle(Fake(input.as_bytes(), &mut out), PEER.into(), "TLSv1.3", state).unwrap();
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    #[test]
+    fn body_of_a_get_is_not_the_next_request() {
+        let s = state("smuggle");
+        let inner = "GET /healthz HTTP/1.1\r\nX: ";
+        for line in ["GET /ping", "HEAD /ping", "DELETE /api/results", "GET /none"] {
+            let out = answer(&s, &format!("{line} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{inner}", inner.len()));
+            assert!(out.starts_with("HTTP/1.1 400 ") && out.matches("HTTP/1.1 ").count() == 1, "{line}: {out}");
+        }
+        std::fs::remove_dir_all(&s.paths.dir).unwrap();
+    }
+
+    #[test]
+    fn password_change_gives_this_browser_a_new_session() {
+        let s = state("newsession");
+        let token = s.auth.login("10.0.0.1", "admin", "pw123456").ok().unwrap();
+        let post = |path: &str, token: &str, body: &str| {
+            answer(&s, &format!("POST {path} HTTP/1.1\r\nCookie: {COOKIE}={token}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()))
         };
-        let status = |line: &str, headers: &str| {
-            let req = format!("{line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n");
+        let out = post("/api/admin/password", &token, "current=pw123456&new=pw654321");
+        let new = out.split_once(&format!("{COOKIE}=")).unwrap().1.split(';').next().unwrap();
+        assert!(new.len() == 64 && new != token);
+        assert!(post("/api/admin/settings", &token, "streams=3").starts_with("HTTP/1.1 401 "));
+        assert!(post("/api/admin/settings", new, "streams=3").starts_with("HTTP/1.1 200 "));
+        std::fs::remove_dir_all(&s.paths.dir).unwrap();
+    }
+
+    #[test]
+    fn sign_out_stops_an_upload_that_is_under_way() {
+        let s = state("held");
+        let token = s.auth.login("10.0.0.1", "admin", "pw123456").ok().unwrap();
+        /// Signs out between the headers and the body.
+        struct Held<'a>(Vec<Vec<u8>>, &'a State, &'a str, &'a mut Vec<u8>);
+        impl Read for Held<'_> {
+            fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+                let part = self.0.remove(0);
+                if self.0.is_empty() {
+                    self.1.auth.logout(self.2);
+                }
+                b[..part.len()].copy_from_slice(&part);
+                Ok(part.len())
+            }
+        }
+        impl Write for Held<'_> {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                self.3.write(b)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for (path, body) in [("settings", "streams=3"), ("cert", "x"), ("cert/selfsigned", "names=evil")] {
+            let token = if path == "settings" { token.clone() } else { s.auth.login("10.0.0.1", "admin", "pw123456").ok().unwrap() };
+            let headers = format!("POST /api/admin/{path} HTTP/1.1\r\nCookie: {COOKIE}={token}\r\nContent-Length: {}\r\n\r\n", body.len());
             let mut out = Vec::new();
-            handle(Fake(req.as_bytes(), &mut out), IpAddr::from([10, 0, 0, 1]), "TLSv1.3", &state).unwrap();
-            String::from_utf8_lossy(&out).split(' ').nth(1).unwrap().to_string()
+            handle(Held(vec![headers.into(), body.into()], &s, &token, &mut out), PEER.into(), "TLSv1.3", &s).unwrap();
+            assert!(out.starts_with(b"HTTP/1.1 401 "), "{path}: {}", String::from_utf8_lossy(&out));
+        }
+        std::fs::remove_dir_all(&s.paths.dir).unwrap();
+    }
+
+    #[test]
+    fn only_the_trusted_proxy_names_the_client() {
+        let client = |h: &str, proxy: Option<[u8; 4]>| {
+            let req = parse(&format!("GET / HTTP/1.1\r\n{h}\r\n")).unwrap().unwrap();
+            req.client(PEER.into(), proxy.map(IpAddr::from)).to_string()
+        };
+        let xff = "X-Forwarded-For: 1.1.1.1, 10.0.0.7\r\n";
+        assert_eq!(client(xff, None), "10.0.0.1");
+        assert_eq!(client(xff, Some([10, 0, 0, 2])), "10.0.0.1");
+        assert_eq!(client(xff, Some(PEER)), "10.0.0.7");
+        assert_eq!(client(&format!("X-Forwarded-For: 2.2.2.2\r\n{xff}"), Some(PEER)), "10.0.0.7");
+        assert_eq!(client("X-Forwarded-For: [2001:db8::1]:443\r\n", Some(PEER)), "2001:db8::1");
+        assert_eq!(client("X-Forwarded-For: x\r\n", Some(PEER)), "10.0.0.1");
+        assert_eq!(client("", Some(PEER)), "10.0.0.1");
+    }
+
+    #[test]
+    fn admin_api_needs_sign_in() {
+        let state = state("signin");
+        let status = |line: &str, headers: &str| {
+            answer(&state, &format!("{line} HTTP/1.1\r\n{headers}Connection: close\r\n\r\n")).split(' ').nth(1).unwrap().to_string()
         };
         for line in [
             "GET /api/admin/results",
@@ -924,7 +1134,7 @@ mod tests {
         }
         let basic = format!("Authorization: Basic {}\r\n", auth::b64encode(b"admin:pw123456"));
         assert_eq!(status("GET /api/admin/results", &basic), "200");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&state.paths.dir).unwrap();
     }
 
     #[test]

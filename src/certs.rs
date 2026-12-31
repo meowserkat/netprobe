@@ -62,6 +62,7 @@ impl Paths {
 
 /// Create the data folder, open only to the account that runs netprobe. An
 /// existing folder keeps its permissions; the private files in it have their own.
+#[cfg(not(windows))]
 pub fn create_data_dir(dir: &Path) -> io::Result<()> {
     if dir.is_dir() {
         return Ok(());
@@ -71,6 +72,24 @@ pub fn create_data_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
     b.create(dir)
+}
+/// Any user can create folders in C:\ and many folders below it, so one that is already
+/// there could hold a password or key that somebody else knows.
+#[cfg(windows)]
+pub fn create_data_dir(dir: &Path) -> io::Result<()> {
+    if dir.is_dir() {
+        if crate::winacl::owned_by_us(dir)? {
+            return Ok(());
+        }
+        return Err(io::Error::other(
+            "it belongs to another Windows user, who could have put a password or key in it. If you trust \
+             what is in it, make it yours from an administrator prompt with: takeown /R /F <folder>",
+        ));
+    }
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    crate::winacl::create_private_folder(dir)
 }
 
 /// Make a file readable by its owner only. On Windows that means the account
@@ -123,6 +142,9 @@ fn create_private(path: &Path, data: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
+    // Nobody else can open it before it has its permissions, and then read it later.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut opts, 0);
     let mut f = opts.open(path)?;
     // Before the contents go in, so they are never readable by others.
     if let Err(e) = restrict(path) {
@@ -169,17 +191,17 @@ pub fn needs_renewal(info: &CertInfo, seconds_left: i64) -> bool {
     seconds_left <= RENEW_BEFORE || info.lifetime > VALID_DAYS * 86_400
 }
 
-/// Make a new self-signed certificate for the same names as the last one.
+/// Make a new self-signed certificate for the same names and with the same key as the last one.
 pub fn renew_self_signed(p: &Paths, old: &CertInfo) -> io::Result<Context> {
     let names = if old.names.is_empty() { default_names() } else { old.names.clone() };
-    generate_self_signed_named(p, &names)?;
+    generate_self_signed_named(p, &names, fs::read(p.ss_key()).ok())?;
     Context::from_pem_files(&p.ss_cert(), &p.ss_key())
 }
 
 /// Generate a self-signed certificate in-process with the OpenSSL library
 /// (no `openssl` command needed).
 fn generate_self_signed(p: &Paths) -> io::Result<()> {
-    generate_self_signed_named(p, &default_names())
+    generate_self_signed_named(p, &default_names(), None)
 }
 
 /// Names put in a new self-signed certificate when none are chosen.
@@ -213,21 +235,21 @@ pub fn clean_names(input: &[String]) -> Result<Vec<String>, String> {
 
 /// Generate a self-signed certificate for the given hostnames / IP addresses
 /// (first one becomes the Common Name) and save it as the self-signed pair.
-pub fn generate_self_signed_named(p: &Paths, names: &[String]) -> io::Result<()> {
+fn generate_self_signed_named(p: &Paths, names: &[String], old_key: Option<Vec<u8>>) -> io::Result<()> {
     let names = clean_names(names).map_err(io::Error::other)?;
     let san = names
         .iter()
         .map(|n| if n.parse::<std::net::IpAddr>().is_ok() { format!("IP:{n}") } else { format!("DNS:{n}") })
         .collect::<Vec<_>>()
         .join(",");
-    let (cert_pem, key_pem) = crate::tls::self_signed_pem(&names[0], &san, VALID_DAYS)?;
+    let (cert_pem, key_pem) = crate::tls::self_signed_pem(&names[0], &san, VALID_DAYS, old_key.as_deref())?;
     write_private(&p.ss_key(), &key_pem)?;
     fs::write(p.ss_cert(), cert_pem)
 }
 
 /// Make a new self-signed certificate, stop using any uploaded one, and return it.
 pub fn regenerate_self_signed(p: &Paths, names: &[String]) -> io::Result<(Context, String)> {
-    generate_self_signed_named(p, names)?;
+    generate_self_signed_named(p, names, None)?;
     let _ = fs::remove_file(p.cert());
     let _ = fs::remove_file(p.key());
     Context::from_pem_files(&p.ss_cert(), &p.ss_key()).map(|c| (c, SELF_SIGNED.into()))
@@ -362,16 +384,18 @@ mod tests {
 
         // One from 0.0.13, and one that is about to expire: replaced at startup, same names.
         for days in [825, 1] {
-            let (cert, key) = crate::tls::self_signed_pem("speed.lan", "DNS:speed.lan,IP:10.0.0.5,IP:::1", days).unwrap();
+            let (cert, key) = crate::tls::self_signed_pem("speed.lan", "DNS:speed.lan,IP:10.0.0.5,IP:::1", days, None).unwrap();
             fs::write(p.ss_cert(), &cert).unwrap();
             write_private(&p.ss_key(), &key).unwrap();
             let info = self_signed_context(&p).unwrap().0.cert_info();
             assert_eq!(info.lifetime, VALID_DAYS * 86_400 - 1, "{days}");
             assert_eq!(info.names, names);
+            assert_eq!(fs::read(p.ss_key()).unwrap(), key); // the certificate matches it, or it wouldn't load
         }
+        assert_eq!(info.fingerprint.len(), 32 * 3 - 1);
 
         // Key and certificate that don't belong together.
-        fs::write(p.ss_cert(), crate::tls::self_signed_pem("x", "DNS:x", 47).unwrap().0).unwrap();
+        fs::write(p.ss_cert(), crate::tls::self_signed_pem("x", "DNS:x", 47, None).unwrap().0).unwrap();
         assert!(self_signed_context(&p).is_ok());
         fs::remove_dir_all(&p.dir).unwrap();
     }
