@@ -17,6 +17,16 @@ Set-Location -Path $PSScriptRoot
 $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
 Write-Host "Building netprobe $version (standalone)..." -ForegroundColor Cyan
 
+# Cargo also reads settings from every folder above this one, and they can name programs to
+# run. Other users of this PC may be able to create a folder there, for example C:\.cargo.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$env:USERPROFILE\.cargo" }
+for ($dir = Split-Path $PSScriptRoot; $dir; $dir = Split-Path $dir) {
+    $found = Join-Path $dir '.cargo'
+    if ($found -ne $cargoHome -and ((Test-Path "$found\config.toml") -or (Test-Path "$found\config"))) {
+        throw "Cargo would use the settings in $found for this build. Remove them if they aren't yours, or build in another folder."
+    }
+}
+
 Remove-Item Env:NETPROBE_DYNAMIC_OPENSSL -ErrorAction SilentlyContinue
 cargo build --release
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
@@ -52,4 +62,4 @@ if (Test-Path $nsis) {
 & "$out\netprobe.exe" --version
 Write-Host ""
 Write-Host "Done: dist\netprobe\netprobe.exe  and  dist\netprobe-windows.zip" -ForegroundColor Green
-Write-Host "On the other PC:  .\netprobe.exe serve   then open https://localhost:9000/"
+Write-Host "On the other PC:  .\netprobe.exe serve   then open https://127.0.0.1:9000/"

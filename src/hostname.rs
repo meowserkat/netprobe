@@ -13,6 +13,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(3600);
+/// Lookups running at once, and answers remembered.
+const MAX_RUNNING: usize = 64;
+const MAX_CACHED: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Names {
@@ -54,8 +57,12 @@ impl Resolver {
                 Some(Entry::Done(_, at)) if at.elapsed() < TTL => return,
                 _ => {}
             }
-            if c.len() > 10_000 {
-                c.retain(|_, e| matches!(e, Entry::Done(_, at) if at.elapsed() < TTL));
+            if c.len() >= MAX_CACHED {
+                c.retain(|_, e| matches!(e, Entry::Pending) || matches!(e, Entry::Done(_, at) if at.elapsed() < TTL));
+            }
+            // The name stays unknown; the lookup may work at the next visit.
+            if c.len() >= MAX_CACHED || c.values().filter(|e| matches!(e, Entry::Pending)).count() >= MAX_RUNNING {
+                return;
             }
             c.insert(ip, Entry::Pending);
         }
@@ -117,19 +124,19 @@ const NI_NAMEREQD: c_int = 8;
 const NI_NAMEREQD: c_int = 4;
 
 #[cfg(target_os = "linux")]
-const AF_INET6: u16 = 10;
+pub const AF_INET6: u16 = 10;
 #[cfg(windows)]
-const AF_INET6: u16 = 23;
+pub const AF_INET6: u16 = 23;
 #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
-const AF_INET6: u16 = 28;
+pub const AF_INET6: u16 = 28;
 #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos", target_os = "ios", target_os = "freebsd"))))]
-const AF_INET6: u16 = 10;
+pub const AF_INET6: u16 = 10;
 
 #[repr(C, align(8))]
-struct SockAddrBuf([u8; 28]);
+pub struct SockAddrBuf(pub [u8; 28]);
 
 /// Build a sockaddr_in / sockaddr_in6 by hand (layout per platform).
-fn sockaddr(ip: IpAddr) -> (SockAddrBuf, usize) {
+pub fn sockaddr(ip: IpAddr) -> (SockAddrBuf, usize) {
     let mut b = SockAddrBuf([0u8; 28]);
     let bsd = cfg!(any(target_os = "macos", target_os = "ios", target_os = "freebsd"));
     let (fam, len) = match ip {
@@ -257,6 +264,16 @@ mod tests {
         r.extend_from_slice(b"DESKTOP-AB12   \x00\x04\x00");
         assert_eq!(parse_nbstat(&r, 0x1234).as_deref(), Some("DESKTOP-AB12"));
         assert_eq!(parse_nbstat(&r, 0x9999), None);
+    }
+
+    #[test]
+    fn lookups_are_limited() {
+        let r = Resolver::new();
+        for i in 0..MAX_RUNNING as u8 {
+            r.cache.lock().unwrap().insert(IpAddr::from([10, 0, 0, i]), Entry::Pending);
+        }
+        r.prefetch("127.0.0.1".parse().unwrap());
+        assert_eq!(r.cache.lock().unwrap().len(), MAX_RUNNING);
     }
 
     #[test]

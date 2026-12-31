@@ -14,6 +14,7 @@
 //! Because the server reports how many probes it received, the client can
 //! split loss into upstream (client→server) and downstream (server→client).
 
+use crate::limits::client_key;
 use std::collections::HashMap;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -27,15 +28,20 @@ const QUERY: u32 = u32::MAX;
 /// Client runs tracked at once, and how long an idle one is remembered.
 const MAX_SESSIONS: usize = 100_000;
 const SESSION_IDLE: Duration = Duration::from_secs(120);
+/// The same while the table is full, so that forged senders can't keep it full.
+const SESSION_IDLE_FULL: Duration = Duration::from_secs(5);
+const MAX_SESSIONS_PER_CLIENT: usize = 100;
 
 struct Echo {
     sessions: HashMap<(SocketAddr, u64), (u32, Instant)>,
+    /// Number of sessions of each client.
+    clients: HashMap<String, usize>,
     pruned: Instant,
 }
 
 impl Echo {
     fn new() -> Echo {
-        Echo { sessions: HashMap::new(), pruned: Instant::now() }
+        Echo { sessions: HashMap::new(), clients: HashMap::new(), pruned: Instant::now() }
     }
 
     /// Fill in the count for a probe. False means the packet gets no answer.
@@ -46,10 +52,14 @@ impl Echo {
         let sid = u64::from_be_bytes(pkt[4..12].try_into().unwrap());
         let seq = u32::from_be_bytes(pkt[12..16].try_into().unwrap());
         // Drop old runs every so often, or every second while the table is full.
-        let every = if self.sessions.len() >= MAX_SESSIONS { 1 } else { 30 };
+        let (every, idle) = if self.sessions.len() >= MAX_SESSIONS { (1, SESSION_IDLE_FULL) } else { (30, SESSION_IDLE) };
         if now.duration_since(self.pruned) >= Duration::from_secs(every) {
             self.pruned = now;
-            self.sessions.retain(|_, (_, seen)| now.duration_since(*seen) < SESSION_IDLE);
+            self.sessions.retain(|_, (_, seen)| now.duration_since(*seen) < idle);
+            self.clients.clear();
+            for (peer, _) in self.sessions.keys() {
+                *self.clients.entry(client_key(peer.ip().to_canonical())).or_default() += 1;
+            }
         }
         let key = (peer, sid);
         if seq == QUERY {
@@ -58,8 +68,15 @@ impl Echo {
             pkt[24..28].copy_from_slice(&count.to_be_bytes());
             return true;
         }
-        if self.sessions.len() >= MAX_SESSIONS && !self.sessions.contains_key(&key) {
-            return false;
+        if !self.sessions.contains_key(&key) {
+            if self.sessions.len() >= MAX_SESSIONS {
+                return false;
+            }
+            let mine = self.clients.entry(client_key(peer.ip().to_canonical())).or_default();
+            if *mine >= MAX_SESSIONS_PER_CLIENT {
+                return false;
+            }
+            *mine += 1;
         }
         let entry = self.sessions.entry(key).or_insert((0, now));
         *entry = (entry.0.saturating_add(1), now);
@@ -264,5 +281,20 @@ mod tests {
         assert!(e.handle(&mut p, peer, now));
         assert_eq!(p[24..28], 1u32.to_be_bytes());
         assert!(!e.handle(&mut p, peer, now));
+    }
+
+    #[test]
+    fn one_client_cannot_use_up_the_sessions() {
+        let (mut e, now) = (Echo::new(), Instant::now());
+        let mut probe = |peer: &str, sid: usize, now| {
+            let mut p = [0u8; HDR];
+            encode(&mut p, sid as u64, 0, 0);
+            e.handle(&mut p, peer.parse().unwrap(), now)
+        };
+        assert!((0..MAX_SESSIONS_PER_CLIENT).all(|sid| probe("10.0.0.1:5000", sid, now)));
+        assert!(!probe("10.0.0.1:5001", 1000, now));
+        assert!(probe("10.0.0.1:5000", 0, now)); // a run that is under way goes on
+        assert!(probe("10.0.0.2:5000", 1000, now));
+        assert!(probe("10.0.0.1:5001", 1000, now + SESSION_IDLE)); // room again
     }
 }

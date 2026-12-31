@@ -25,7 +25,7 @@ Both installers register a service that starts with the computer, ask for the ad
 
 Then open `https://<server>:9000/`. The admin page is at `https://<server>:9000/admin`, user name `admin`; the speed test page has no link to it.
 
-**New admin password.** This works while netprobe is running, and prints a random password unless you add `--password "my new password"`:
+**New admin password.** This works while netprobe is running, and prints a random password. To choose it yourself, add `--password-stdin`, then type it and press Enter:
 
 ```powershell
 # Windows, in PowerShell as administrator
@@ -115,11 +115,11 @@ Open `https://<server>:9000/`. On first start netprobe:
 2026-11-08 16:27:42.584  INFO Generated admin password (user 'admin'): kq7m-x3bt-9hwe-p2rf
 ```
 
-Sign in at `https://<server>:9000/admin` and change the password under **Account**. To choose the password yourself instead, start with `--admin-password "..."` (8 characters or more). Forgot it? Run this in the same folder; a running netprobe uses the new password right away:
+Sign in at `https://<server>:9000/admin` and change the password under **Account**. To choose the password yourself instead, put it in the environment variable `NETPROBE_ADMIN_PASSWORD` for the first start (8 characters or more); once a password is saved, the variable is ignored. Don't put passwords on a command line, where other users of the computer can read them. Forgot it? Run this in the same folder; a running netprobe uses the new password right away:
 
 ```sh
 netprobe reset-password            # prints a new random password
-netprobe reset-password --password "my new password"
+netprobe reset-password --password-stdin   # type the new password and press Enter
 ```
 
 Upgrading from 0.0.2-0.0.5: your old admin token becomes the admin password (username `admin`), and the log says so on the first start.
@@ -156,11 +156,17 @@ From the command line instead:
 
 ```sh
 cat fullchain.pem privkey.pem | curl -k -X POST \
-  -u admin:YOUR_PASSWORD \
-  --data-binary @- https://localhost:9000/api/admin/cert
+  -u admin \
+  --data-binary @- https://127.0.0.1:9000/api/admin/cert
 ```
 
-The **self-signed certificate** is valid for 47 days, the limit for public certificates from March 2029. netprobe replaces it the day before it expires, with a new key and the same names, and without a restart. Browsers that were told to trust the old one warn again after that; upload your own certificate to avoid it. netprobe never renews an uploaded certificate.
+curl asks for the password. In a script, put `machine 127.0.0.1 login admin password YOUR_PASSWORD` in a file that only you can read and use `--netrc-file FILE` instead of `-u admin`. Use `-k` only on the server itself: it turns off the certificate check.
+
+The **self-signed certificate** is valid for 47 days, the limit for public certificates from March 2029. netprobe replaces it the day before it expires, with the same key and names, and without a restart. Browsers that were told to trust the old one warn again after that; upload your own certificate to avoid it. netprobe never renews an uploaded certificate.
+
+**Before you accept a warning**, compare the certificate's SHA-256 fingerprint in the browser with the newest one in netprobe's log on the server. If they differ, somebody is between you and the server. The **Certificate** tab shows the fingerprint too.
+
+**With your own certificate**, netprobe tells browsers to use only `https://` for its name for the next 7 days (Strict-Transport-Security). That covers every port of that name, so give netprobe a name of its own if the same computer has other web apps that need plain `http://`. If you go back to a self-signed certificate, those browsers refuse the name until the 7 days are over; use the IP address in the meantime.
 
 Certificate priority at startup: uploaded certificate, then `--cert`/`--key`, then self-signed. To make a new self-signed certificate with your server's real name and IP in it (so browsers stop complaining about a name mismatch, once trusted), use **Generate a self-signed certificate** on the same tab.
 
@@ -168,8 +174,8 @@ Certificate priority at startup: uploaded certificate, then `--cert`/`--key`, th
 
 ```
 netprobe serve [--listen 0.0.0.0:9000] [--udp 0.0.0.0:9001] [--data-dir ./data]
-               [--cert FILE --key FILE] [--admin-password PW] [--max-download-mb 2048]
-netprobe reset-password [--data-dir ./data] [--password PW | --password-stdin]
+               [--cert FILE --key FILE] [--max-download-mb 2048] [--trusted-proxy IP]
+netprobe reset-password [--data-dir ./data] [--password-stdin]
 netprobe client HOST[:9001] [--count 1000] [--interval-ms 10] [--size 64] [--timeout-ms 2000]
 netprobe --version
 ```
@@ -208,12 +214,14 @@ The output shows upstream and downstream loss separately, plus duplicates, reord
 - **Firewall:** open 9000/tcp and 9001/udp.
 - **Browser streams** are capped at 5. Browsers allow only 6 connections per server, and one is kept free so latency can be measured during the transfer.
 - **Computer-name lookups** need the server to reach the testers on UDP 137 (NetBIOS) or a DNS server with reverse (PTR) records.
-- **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address (for IPv6, the same /64 network). Sessions last 12 hours from last use.
-- **Limits:** 1,024 open connections in total and 128 per address (a browser uses up to 6), and 60 saved results per address in 10 minutes. Behind a reverse proxy or NAT, everyone counts as one address. Saving stops when `data/results.enc` reaches 44 MB; export and clear the results to continue.
-- **Admin password:** stored only as a scrypt hash. Checking it uses 128 MB of memory for a moment.
+- **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address (for IPv6, the same /64 network). Sessions last 12 hours from last use and work only from the address that signed in, so you sign in again after changing networks.
+- **IPv6:** netprobe listens on IPv4. It also keeps its port taken on the computer's IPv6 addresses, so that no other program there can pose as netprobe, and doesn't start if another program already has it. To serve IPv6, use `--listen [::]:9000`.
+- **Limits:** 1,024 open connections in total and 128 per address (a browser uses up to 6), and 60 saved results per address in 10 minutes and 500 in a day. When all connections are taken, the address with the most loses its oldest one to a new visitor. Behind a NAT, everyone counts as one address. Saving stops when `data/results.enc` reaches 44 MB; export and clear the results to continue.
+- **Admin password:** stored only as a scrypt hash. Checking it uses 128 MB of memory for a moment, and at most two are checked at once.
 - **Saved results** are encrypted with AES-256-GCM in `data/results.enc`. The key is `data/results.key`: back up both, but not in the same place. The encryption protects a copy of the results file on its own; someone who can read the whole data folder can read the results.
-- **File permissions:** the password file, keys and results are readable only by the account that runs netprobe (on Windows also SYSTEM and Administrators). On Windows, also keep `netprobe.exe` in a folder that other users can't change, such as one inside your user profile.
-- **Reverse proxy:** pass the original `Host` header on, so older browsers aren't refused when they sign in.
+- **File permissions:** the password file, keys and results are readable only by the account that runs netprobe (on Windows also SYSTEM and Administrators). On Windows, also keep `netprobe.exe` in a folder that other users can't change, such as one inside your user profile. netprobe doesn't start with a data folder that belongs to another Windows user.
+- **Reverse proxy:** pass the original `Host` header on, so older browsers aren't refused when they sign in. Start netprobe with `--trusted-proxy` and the proxy's IP address, and let the proxy add the visitor's address to `X-Forwarded-For`. Without it everyone behind the proxy counts as one address, and any visitor can lock the admin sign-in with wrong passwords. The connection limit always counts the proxy as one address.
+- **Other web apps on the same computer:** browsers send netprobe's sign-in cookie to every port of a name. Give netprobe a name of its own if you don't trust the other apps.
 - **Internal use only:** anyone who can reach the server can pull gigabytes of data. Don't expose it to the internet.
 
 ## API
@@ -230,7 +238,7 @@ The output shows upstream and downstream loss separately, plus duplicates, reord
 | GET | `/api/result/<id>` | one result: measurements and time |
 | GET | `/r/<id>` | share page |
 
-Admin endpoints need a signed-in session, or HTTP Basic auth (`curl -u admin:PASSWORD`):
+Admin endpoints need a signed-in session, or HTTP Basic auth (`curl -u admin`, which asks for the password):
 
 | Method | Path | |
 |---|---|---|

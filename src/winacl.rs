@@ -104,6 +104,16 @@ impl Drop for Descriptor {
     }
 }
 
+/// Create a folder for the account netprobe runs as, with permissions that are inherited
+/// by what is created in it.
+pub fn create_private_folder(dir: &Path) -> io::Result<()> {
+    let mut sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{})", current_user_sid()?);
+    if dir == winsvc::data_dir() {
+        sddl += &format!("(A;OICI;FA;;;{})", winsvc::account_sid());
+    }
+    create_folder(dir, &sddl)
+}
+
 pub fn restrict(path: &Path) -> io::Result<()> {
     let mut sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})", current_user_sid()?);
     // An administrator resetting the password writes a file the service has to read.
@@ -122,9 +132,13 @@ pub fn lock_folder(dir: &Path) -> io::Result<()> {
     Descriptor::new(&folder_sddl())?.apply(dir)
 }
 
-/// Create a folder that has its permissions from the first moment.
 pub fn create_locked_folder(dir: &Path) -> io::Result<()> {
-    let sd = Descriptor::new(&folder_sddl())?;
+    create_folder(dir, &folder_sddl())
+}
+
+/// Create a folder that has its permissions from the first moment.
+fn create_folder(dir: &Path, sddl: &str) -> io::Result<()> {
+    let sd = Descriptor::new(sddl)?;
     let attributes = SecurityAttributes { len: std::mem::size_of::<SecurityAttributes>() as u32, descriptor: sd.0, inherit: 0 };
     if unsafe { CreateDirectoryW(wide(dir.as_os_str()).as_ptr(), &attributes) } == 0 {
         return Err(io::Error::last_os_error());
@@ -134,6 +148,15 @@ pub fn create_locked_folder(dir: &Path) -> io::Result<()> {
 
 /// Does this folder belong to Windows itself or to the administrators?
 pub fn owned_by_system(dir: &Path) -> io::Result<bool> {
+    owner(dir).map(|o| o == "S-1-5-18" || o == "S-1-5-32-544")
+}
+
+/// The same, or to the account netprobe runs as?
+pub fn owned_by_us(dir: &Path) -> io::Result<bool> {
+    Ok(owned_by_system(dir)? || owner(dir)? == current_user_sid()?)
+}
+
+fn owner(dir: &Path) -> io::Result<String> {
     // A self-relative security descriptor with only the owner; u64 for alignment.
     let mut buf = [0u64; 64];
     let mut needed = 0u32;
@@ -146,7 +169,26 @@ pub fn owned_by_system(dir: &Path) -> io::Result<bool> {
         if GetSecurityDescriptorOwner(buf.as_mut_ptr() as *mut c_void, &mut sid, &mut defaulted) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let owner = sid_string(sid)?;
-        Ok(owner == "S-1-5-18" || owner == "S-1-5-32-544")
+        sid_string(sid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_folder_is_ours() {
+        let dir = std::env::temp_dir().join(format!("netprobe-test-acl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        crate::certs::create_data_dir(&dir.join("data")).unwrap();
+        assert!(owned_by_us(&dir.join("data")).unwrap());
+        // Files in it work, and the folder is accepted at the next start.
+        std::fs::write(dir.join("data").join("x"), "x").unwrap();
+        crate::certs::create_data_dir(&dir.join("data")).unwrap();
+        // Part of Windows, owned by TrustedInstaller: neither ours nor an administrator's.
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        assert!(crate::certs::create_data_dir(Path::new(&windows)).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

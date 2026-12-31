@@ -7,7 +7,7 @@
 
 #![allow(non_camel_case_types)]
 
-use std::ffi::{c_char, c_int, c_long, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_long, c_uint, c_ulong, c_void, CStr, CString};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 #[cfg(unix)]
@@ -76,6 +76,7 @@ struct EVP_CIPHER_CTX {
 
 // Linking (static by default) is set up in build.rs.
 extern "C" {
+    fn OPENSSL_init_crypto(opts: u64, settings: *const c_void) -> c_int;
     fn RAND_bytes(buf: *mut u8, num: c_int) -> c_int;
     fn PKCS5_PBKDF2_HMAC(pass: *const c_char, passlen: c_int, salt: *const u8, saltlen: c_int, iter: c_int, digest: *const EVP_MD, keylen: c_int, out: *mut u8) -> c_int;
 
@@ -112,6 +113,7 @@ extern "C" {
     fn X509_EXTENSION_free(ex: *mut X509_EXTENSION);
     fn X509_sign(x: *mut X509, k: *mut EVP_PKEY, md: *const EVP_MD) -> c_int;
     fn PEM_write_bio_X509(b: *mut BIO, x: *mut X509) -> c_int;
+    fn PEM_read_bio_PrivateKey(b: *mut BIO, k: *mut *mut EVP_PKEY, cb: *const c_void, u: *mut c_void) -> *mut EVP_PKEY;
     fn PEM_write_bio_PrivateKey(b: *mut BIO, k: *const EVP_PKEY, enc: *const c_void, kstr: *const u8, klen: c_int, cb: *const c_void, u: *mut c_void) -> c_int;
     fn TLS_server_method() -> *const SSL_METHOD;
     fn SSL_CTX_new(m: *const SSL_METHOD) -> *mut SSL_CTX;
@@ -134,6 +136,7 @@ extern "C" {
 
     fn X509_get_subject_name(x: *const X509) -> *mut X509_NAME;
     fn X509_get_issuer_name(x: *const X509) -> *mut X509_NAME;
+    fn X509_digest(x: *const X509, md: *const EVP_MD, out: *mut u8, len: *mut c_uint) -> c_int;
     fn X509_NAME_oneline(n: *const X509_NAME, buf: *mut c_char, size: c_int) -> *mut c_char;
     fn X509_get0_notBefore(x: *const X509) -> *const ASN1_TIME;
     fn X509_get0_notAfter(x: *const X509) -> *const ASN1_TIME;
@@ -144,6 +147,7 @@ extern "C" {
     fn ASN1_TIME_print(b: *mut BIO, t: *const ASN1_TIME) -> c_int;
     fn BIO_s_mem() -> *const BIO_METHOD;
     fn BIO_new(m: *const BIO_METHOD) -> *mut BIO;
+    fn BIO_new_mem_buf(data: *const c_void, len: c_int) -> *mut BIO;
     fn BIO_read(b: *mut BIO, data: *mut c_void, len: c_int) -> c_int;
     fn BIO_free(b: *mut BIO) -> c_int;
     fn CRYPTO_free(p: *mut c_void, file: *const c_char, line: c_int);
@@ -188,6 +192,14 @@ fn raw_socket(t: &TcpStream) -> c_int {
     t.as_raw_socket() as c_int
 }
 
+/// Call before anything else here. OpenSSL would otherwise load its settings file from a
+/// folder chosen when it was built; another user may be able to create that folder, and
+/// the file can name programs to load.
+pub fn init() {
+    const OPENSSL_INIT_NO_LOAD_CONFIG: u64 = 0x80;
+    unsafe { OPENSSL_init_crypto(OPENSSL_INIT_NO_LOAD_CONFIG, std::ptr::null()) };
+}
+
 /// Cryptographically secure random bytes from OpenSSL (works on every OS).
 pub fn random_bytes(buf: &mut [u8]) -> io::Result<()> {
     if unsafe { RAND_bytes(buf.as_mut_ptr(), buf.len() as c_int) } == 1 {
@@ -223,11 +235,22 @@ const BACKDATE: i64 = 3600;
 
 /// Create a self-signed certificate (ECDSA P-256, SHA-256) and return (cert PEM, key PEM).
 /// It is valid for exactly `days` days, counting both its first and its last second.
-pub fn self_signed_pem(cn: &str, san: &str, days: i64) -> io::Result<(Vec<u8>, Vec<u8>)> {
+/// `old_key` (PEM) is used again if it is readable; otherwise the key is new.
+pub fn self_signed_pem(cn: &str, san: &str, days: i64, old_key: Option<&[u8]>) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let fail = |what: &str| openssl_err(&format!("self-signed certificate: {what}"));
     unsafe {
+        let mut key = std::ptr::null_mut();
+        if let Some(pem) = old_key {
+            let b = BIO_new_mem_buf(pem.as_ptr() as *const c_void, pem.len() as c_int);
+            if !b.is_null() {
+                key = PEM_read_bio_PrivateKey(b, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut());
+                BIO_free(b);
+            }
+        }
         ERR_clear_error();
-        let key = EVP_PKEY_Q_keygen(std::ptr::null_mut(), std::ptr::null(), c"EC".as_ptr(), c"P-256".as_ptr());
+        if key.is_null() {
+            key = EVP_PKEY_Q_keygen(std::ptr::null_mut(), std::ptr::null(), c"EC".as_ptr(), c"P-256".as_ptr());
+        }
         if key.is_null() {
             return Err(fail("key generation"));
         }
@@ -416,6 +439,8 @@ pub struct CertInfo {
     pub names: Vec<String>,
     /// Seconds between the first and the last valid moment.
     pub lifetime: i64,
+    /// SHA-256, written the way browsers show it.
+    pub fingerprint: String,
 }
 
 impl Context {
@@ -478,6 +503,8 @@ impl Context {
                 BIO_free(b);
                 String::from_utf8_lossy(&buf[..n as usize]).into_owned()
             };
+            let (mut md, mut len) = ([0u8; 64], 0);
+            X509_digest(x, EVP_sha256(), md.as_mut_ptr(), &mut len);
             CertInfo {
                 subject: name(X509_get_subject_name(x)),
                 issuer: name(X509_get_issuer_name(x)),
@@ -485,6 +512,7 @@ impl Context {
                 not_after: time(X509_get0_notAfter(x)),
                 names: alt_names(x),
                 lifetime: time_diff(X509_get0_notBefore(x), X509_get0_notAfter(x)),
+                fingerprint: md[..len as usize].iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":"),
             }
         }
     }
@@ -529,11 +557,13 @@ pub struct Acceptor {
 impl Acceptor {
     pub fn new(ctx: Context, source: String) -> Acceptor {
         let info = ctx.cert_info();
+        info!("TLS: certificate fingerprint (SHA-256): {}", info.fingerprint);
         Acceptor { current: RwLock::new((Arc::new(ctx), info, source)) }
     }
 
     pub fn swap(&self, ctx: Context, source: String) {
         let info = ctx.cert_info();
+        info!("TLS: certificate fingerprint (SHA-256): {}", info.fingerprint);
         *self.current.write().unwrap() = (Arc::new(ctx), info, source);
     }
 
@@ -546,7 +576,7 @@ impl Acceptor {
         self.current.read().unwrap().0.seconds_left()
     }
 
-    pub fn accept(&self, tcp: TcpStream) -> io::Result<TlsStream> {
+    pub fn accept(&self, tcp: Arc<TcpStream>) -> io::Result<TlsStream> {
         let ctx = self.current.read().unwrap().0.clone();
         unsafe {
             let ssl = SSL_new(ctx.0); // SSL holds its own ref to the CTX
@@ -570,7 +600,7 @@ impl Acceptor {
 
 pub struct TlsStream {
     ssl: *mut SSL,
-    tcp: TcpStream,
+    tcp: Arc<TcpStream>,
 }
 unsafe impl Send for TlsStream {}
 

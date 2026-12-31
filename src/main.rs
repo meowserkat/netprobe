@@ -1,8 +1,8 @@
 //! netprobe — self-hosted internal speed test + packet loss server.
 //!
 //!   netprobe serve  [--listen 0.0.0.0:9000] [--udp 0.0.0.0:9001] [--data-dir ./data]
-//!                   [--cert FILE --key FILE] [--admin-password PW] [--max-download-mb N]
-//!   netprobe reset-password [--data-dir ./data] [--password PW | --password-stdin]
+//!                   [--cert FILE --key FILE] [--max-download-mb N] [--trusted-proxy IP]
+//!   netprobe reset-password [--data-dir ./data] [--password-stdin]
 //!   netprobe service install|uninstall|stop        (Windows, used by the setup program)
 //!   netprobe client HOST[:PORT] [--count N] [--interval-ms MS] [--size BYTES] [--timeout-ms MS]
 
@@ -13,6 +13,7 @@ mod certs;
 mod hostname;
 mod http;
 mod limits;
+mod port;
 mod store;
 mod tls;
 mod udp;
@@ -33,23 +34,28 @@ fn usage() -> ! {
          USAGE:\n  \
            netprobe serve  [OPTIONS]\n  \
            netprobe client HOST[:PORT] [--count N] [--interval-ms MS] [--size BYTES] [--timeout-ms MS]\n  \
-           netprobe reset-password [--data-dir DIR] [--password PW | --password-stdin]\n\
+           netprobe reset-password [--data-dir DIR] [--password-stdin]\n\
          \n\
          SERVE OPTIONS:\n  \
            --listen ADDR          HTTPS web UI + speed test        (default 0.0.0.0:9000)\n  \
            --udp ADDR             UDP packet-loss echo responder   (default 0.0.0.0:9001)\n  \
            --data-dir DIR         certificates, admin password, results (default ./data; installed: the service's folder)\n  \
            --cert FILE --key FILE PEM certificate/key to use if none has been uploaded\n  \
-           --admin-password PW    set the admin password, 8+ characters (default: generated on first start)\n  \
-           --max-download-mb N    cap per download request         (default 2048)\n\
+           --max-download-mb N    cap per download request         (default 2048)\n  \
+           --trusted-proxy IP     reverse proxy whose X-Forwarded-For header names the client\n\
+         \n\
+         The first start generates an admin password and prints it, unless the environment\n\
+         variable {var} has one (8+ characters).\n\
          \n\
          CLIENT:\n  \
            Runs a true UDP packet-loss test against a server (default port 9001).\n\
          \n\
          RESET-PASSWORD:\n  \
-           Sets a new admin password (generated unless one is given) and prints it.\n  \
+           Sets a new admin password: a generated one, which it prints, or with\n  \
+           --password-stdin the line you type or pipe in.\n  \
            A running server uses it right away.",
-        ver = env!("CARGO_PKG_VERSION")
+        ver = env!("CARGO_PKG_VERSION"),
+        var = auth::PASSWORD_VAR
     );
     exit(2)
 }
@@ -111,7 +117,15 @@ fn common_name(subject: &str) -> &str {
     subject.split('/').find_map(|p| p.strip_prefix("CN=")).unwrap_or(subject)
 }
 
+/// `--admin-password` and `--password` still work, for existing start commands and scripts.
+fn password_opt(args: &[String], name: &str, instead: &str) -> Option<String> {
+    let pw = opt(args, name)?;
+    warn!("{name}: other users of this computer can read a command line. Use {instead} instead");
+    Some(pw)
+}
+
 fn main() {
+    tls::init();
     let args: Vec<String> = env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         // Windows starts services through its service manager.
@@ -173,7 +187,7 @@ fn main() {
                 std::io::stdin().read_line(&mut line).unwrap_or_else(|e| die(e));
                 Some(line.trim_end_matches(['\r', '\n']).to_string())
             } else {
-                opt(&args, "--password")
+                password_opt(&args, "--password", "--password-stdin")
             };
             let (pw, generated) = match given {
                 Some(p) if p.chars().count() >= auth::MIN_PASSWORD => (p, false),
@@ -209,6 +223,10 @@ fn serve(args: &[String]) {
     if cert.is_some() != key.is_some() {
         die("--cert and --key must be given together");
     }
+    let trusted_proxy = opt(args, "--trusted-proxy").map(|v| match v.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_canonical(),
+        Err(_) => die(format!("--trusted-proxy needs an IP address, not {v}")),
+    });
     let udp_port = udp_addr.rsplit(':').next().and_then(|p| p.parse().ok()).unwrap_or(9001);
 
     #[cfg(windows)]
@@ -226,7 +244,11 @@ fn serve(args: &[String]) {
     let paths = certs::Paths { dir: data_dir };
     certs::restrict_existing(&paths);
 
-    let pw_flag = opt(args, "--admin-password").or_else(|| opt(args, "--admin-token"));
+    let instead = format!("the environment variable {}", auth::PASSWORD_VAR);
+    let pw_flag = password_opt(args, "--admin-password", &instead)
+        .or_else(|| password_opt(args, "--admin-token", &instead))
+        .or_else(|| env::var(auth::PASSWORD_VAR).ok());
+    let pw_given = pw_flag.is_some();
     let (hash, origin) = auth::init_password(&paths, pw_flag, service).unwrap_or_else(|e| die(format!("admin password: {e}")));
     match origin {
         auth::Origin::Generated(pw) => {
@@ -235,7 +257,10 @@ fn serve(args: &[String]) {
         }
         auth::Origin::MigratedFromToken => info!("Admin password (user '{}') is your old admin token", auth::USER),
         auth::Origin::NotSet => warn!("{}", auth::NOT_SET),
-        auth::Origin::FromFlag => info!("Admin password (user '{}') set from --admin-password", auth::USER),
+        auth::Origin::FromFlag => info!("Admin password (user '{}') set to the one you gave", auth::USER),
+        auth::Origin::Existing if pw_given => {
+            info!("the admin password you gave was not used: one is already saved. Change it on the admin page or with `netprobe reset-password`")
+        }
         auth::Origin::Existing => {}
     }
 
@@ -255,7 +280,10 @@ fn serve(args: &[String]) {
         settings: store::SettingsStore(std::sync::RwLock::new(settings)),
         resolver: hostname::Resolver::new(),
         conns: limits::Connections::new(),
-        saves: limits::Rate::new(),
+        saves: limits::Rate::new(limits::SAVES),
+        saves_per_day: limits::Rate::new(limits::SAVES_PER_DAY),
+        warnings: limits::Rate::new(limits::WARNINGS),
+        trusted_proxy,
         max_download: max_mb * 1024 * 1024,
         udp_port,
     });
@@ -263,6 +291,10 @@ fn serve(args: &[String]) {
     let tcp = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| die(format!("cannot listen on {listen}: {e}")));
     let udp = std::net::UdpSocket::bind(&udp_addr).unwrap_or_else(|e| die(format!("cannot listen on UDP {udp_addr}: {e}")));
     let port = tcp.local_addr().map(|a| a.port()).unwrap_or(9000);
+    let ipv4_only = tcp.local_addr().is_ok_and(|a| a.is_ipv4() && (a.ip().is_unspecified() || a.ip().is_loopback()));
+    let _ipv6 = ipv4_only.then(|| {
+        port::hold_ipv6(port).unwrap_or_else(|e| die(format!("another program uses port {port} on IPv6, where browsers would find it instead of netprobe: {e}")))
+    });
     info!("speed test page: https://{listen}/");
     info!("admin panel: https://{listen}/admin  (user '{}')", auth::USER);
     info!("packet loss echo: udp://{udp_addr}  ->  netprobe client <this-host>:{udp_port}");

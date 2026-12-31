@@ -13,11 +13,16 @@ SetCompressor /SOLID lzma
 !include "nsDialogs.nsh"
 !include "x64.nsh"
 
+; In older versions a local user can replace files in the temporary folders that the setup
+; program and the uninstaller run from (CVE-2023-37378, CVE-2025-43715).
+!if ${NSIS_PACKEDVERSION} < 0x03011000
+  !error "NSIS 3.11 or newer is needed: https://nsis.sourceforge.io"
+!endif
 !ifndef VERSION
   !error "Give the version: /DVERSION=x.y.z"
 !endif
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\netprobe"
-!define URL "https://localhost:9000/"
+!define URL "https://127.0.0.1:9000/"
 !define MIN_PASSWORD 8
 
 Name "netprobe ${VERSION}"
