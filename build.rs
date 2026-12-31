@@ -97,7 +97,7 @@ fn candidate_dirs(os: &str) -> Vec<PathBuf> {
                 roots.push(Path::new(&base).join("OpenSSL-Win64"));
                 roots.push(Path::new(&base).join("OpenSSL"));
             }
-            roots.push(r"C:\OpenSSL-Win64".into());
+            // Not C:\OpenSSL-Win64: any user can create that folder. OPENSSL_DIR can name it.
             // MT = static C runtime, which matches +crt-static in .cargo/config.toml
             &[r"lib\VC\x64\MT", r"lib\VC\static", r"lib\VC\x64\MD", "lib64", "lib"]
         }

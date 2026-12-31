@@ -189,9 +189,8 @@ pub fn stop(exe: Option<&Path>) -> Result<(), String> {
 /// a password or key somebody else knows. Returns the new name of such a folder.
 fn prepare_data_dir(dir: &Path) -> io::Result<Option<PathBuf>> {
     let mut aside = None;
-    if let Ok(meta) = std::fs::symlink_metadata(dir) {
-        if meta.is_dir() && !meta.is_symlink() && winacl::owned_by_system(dir)? {
-            winacl::lock_folder(dir)?;
+    if std::fs::symlink_metadata(dir).is_ok() {
+        if winacl::lock_folder(dir)? {
             return Ok(None);
         }
         let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -214,7 +213,7 @@ pub fn install() -> Result<String, String> {
     match prepare_data_dir(&dir) {
         Ok(None) => {}
         Ok(Some(aside)) => {
-            notes += &format!("{} belonged to another Windows user, so it was not used. It is now {}.\n", dir.display(), aside.display())
+            notes += &format!("{} or a file in it belonged to another Windows user, so it was not used. It is now {}.\n", dir.display(), aside.display())
         }
         Err(e) => {
             // One from an earlier install.
@@ -252,7 +251,7 @@ pub fn install() -> Result<String, String> {
         notes += "The Windows Firewall rule could not be added. Allow netprobe.exe on private networks yourself.\n";
     }
 
-    if std::net::TcpListener::bind("0.0.0.0:9000").is_err() || std::net::UdpSocket::bind("0.0.0.0:9001").is_err() || port::hold_ipv6(9000).is_err() {
+    if port::tcp("0.0.0.0:9000").is_err() || port::udp("0.0.0.0:9001").is_err() || port::hold_ipv6(9000).is_err() {
         return Err(format!(
             "port 9000 or 9001 is already in use, maybe by a netprobe window that is still open. \
              Close it, then start the service with: sc start {NAME}"
@@ -272,4 +271,18 @@ pub fn uninstall() -> Result<(), String> {
         need("remove the service", sc(&["delete", NAME]))?;
     }
     Ok(())
+}
+
+/// Delete all data. The uninstaller's own delete command would follow a link in the
+/// folder and delete what it points to, with administrator rights.
+pub fn remove_data() -> Result<(), String> {
+    let dir = data_dir();
+    remove_folder(&dir).map_err(|e| format!("could not delete {}: {e}", dir.display()))
+}
+
+pub fn remove_folder(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
 }

@@ -177,6 +177,16 @@ Section "Uninstall"
   Pop $0
   Sleep 1000
 
+  ; An uninstall without questions keeps the data. RMDir /r would follow links in the folder.
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete the netprobe data in $APPDATA\netprobe (admin password, certificates, settings and all results)?$\r$\n$\r$\nChoose No to keep it for a later install." /SD IDNO IDNO keep
+    nsExec::ExecToStack '"$INSTDIR\netprobe.exe" service remove-data'
+    Pop $0
+    Pop $1
+    ${If} $0 != 0
+      MessageBox MB_ICONEXCLAMATION "The netprobe data was not deleted:$\r$\n$1" /SD IDOK
+    ${EndIf}
+  keep:
+
   Delete "$INSTDIR\netprobe.exe"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\CHANGELOG.md"
@@ -184,9 +194,4 @@ Section "Uninstall"
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\netprobe.url"
   DeleteRegKey HKLM "${UNKEY}"
-
-  ; An uninstall without questions keeps the data.
-  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "Also delete the netprobe data in $APPDATA\netprobe (admin password, certificates, settings and all results)?$\r$\n$\r$\nChoose No to keep it for a later install." /SD IDNO IDNO keep
-    RMDir /r "$APPDATA\netprobe"
-  keep:
 SectionEnd

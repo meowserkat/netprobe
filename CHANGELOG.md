@@ -21,6 +21,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - With an uploaded or `--cert` certificate, browsers are told to use only `https://` for netprobe's name for 7 days. See the README if other web apps share the name.
 - Links on the server itself use `127.0.0.1` instead of `localhost`.
 - Building the setup program needs NSIS 3.11 or newer.
+- Building on Windows no longer looks for OpenSSL in `C:\OpenSSL-Win64`, a folder that any user can create. Set `OPENSSL_DIR` if yours is there.
+- Requests with unclear headers are refused: more than one length, line ends without a carriage return, or spaces around a header's name.
 
 ### Security
 - Signing in while the password is being changed no longer leaves a session open, and a change on the admin page can't undo `reset-password`. Changing the password also replaces the session of the browser that did it.
@@ -33,6 +35,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - OpenSSL no longer loads its settings file, which on some builds another user could have created.
 - Private files on Windows can't be opened by others in the moment before their permissions are set.
 - The Windows installer checks the data folder before it creates the service.
+- Deleting the data while uninstalling no longer follows links in the folder, which could delete files elsewhere.
+- On Windows, no other program can take over netprobe's ports on a single address such as 127.0.0.1.
+- The Windows installer doesn't use a data folder that holds files from another user, and the folder can't be swapped while it is checked.
+- For IPv6, sign-in attempts, connections, saved results and UDP tests are also limited for a whole /48 network, so having many /64 networks no longer helps.
 - The CSV export also protects against formulas after a semicolon.
 
 ## [0.0.16] - 2026-12-27

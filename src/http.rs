@@ -248,6 +248,10 @@ fn read_line<R: BufRead>(r: &mut R, line: &mut String, max: usize, until: Instan
             return Err(bad("request too slow"));
         }
         if n == 0 || end.is_some() {
+            // A proxy may not take a lone line feed for the end of a line.
+            if end.is_some() && !out.ends_with(b"\r\n") {
+                return Err(bad("bad line end"));
+            }
             break;
         }
     }
@@ -255,6 +259,16 @@ fn read_line<R: BufRead>(r: &mut R, line: &mut String, max: usize, until: Instan
     Ok(out.len())
 }
 
+/// Digits only: `parse` and `from_str_radix` also take a plus sign.
+fn number(s: &str, radix: u32) -> io::Result<u64> {
+    u64::from_str_radix(s, radix)
+        .ok()
+        .filter(|_| s.chars().all(|c| c.is_digit(radix)))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "bad length"))
+}
+
+/// Strict about line ends, header names and lengths. A reverse proxy that reads one of
+/// them differently could otherwise pass on a second request hidden in the first.
 fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
     // Wait for the first byte: an idle keep-alive connection isn't a slow one.
     if r.fill_buf()?.is_empty() {
@@ -289,43 +303,47 @@ fn read_request<R: BufRead>(r: &mut R) -> io::Result<Option<Request>> {
         keep_alive: version != "HTTP/1.0",
         expect_continue: false,
     };
+    let bad = || io::Error::new(io::ErrorKind::InvalidData, "bad headers");
     loop {
         line.clear();
         let n = read_line(r, &mut line, MAX_HEADER - total, until)?;
         total += n;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "bad headers"));
+            return Err(bad());
         }
-        let l = line.trim_end();
+        let l = line.strip_suffix("\r\n").ok_or_else(bad)?;
         if l.is_empty() {
             break;
         }
-        if let Some((k, v)) = l.split_once(':') {
-            let (k, v) = (k.trim().to_ascii_lowercase(), v.trim());
-            match k.as_str() {
-                "host" => req.host = v.to_string(),
-                "origin" => req.origin = Some(v.to_string()),
-                "sec-fetch-site" => req.fetch_site = Some(v.to_ascii_lowercase()),
-                "authorization" => req.auth = v.to_string(),
-                "cookie" => req.cookie = v.to_string(),
-                "x-forwarded-for" => req.forwarded_for = v.to_string(),
-                // Anyone can save one with a result, so leave out what takes up more space there.
-                "user-agent" => req.user_agent = v.chars().filter(|c| (' '..='~').contains(c) && *c != '<').take(300).collect(),
-                "content-length" => {
-                    req.content_length = Some(v.parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad content length"))?)
+        let (k, v) = l.split_once(':').ok_or_else(bad)?;
+        if k.is_empty() || !k.bytes().all(|b| b.is_ascii_graphic()) || v.contains(['\r', '\0']) {
+            return Err(bad());
+        }
+        let (k, v) = (k.to_ascii_lowercase(), v.trim());
+        match k.as_str() {
+            "host" => req.host = v.to_string(),
+            "origin" => req.origin = Some(v.to_string()),
+            "sec-fetch-site" => req.fetch_site = Some(v.to_ascii_lowercase()),
+            "authorization" => req.auth = v.to_string(),
+            "cookie" => req.cookie = v.to_string(),
+            "x-forwarded-for" => req.forwarded_for = v.to_string(),
+            // Anyone can save one with a result, so leave out what takes up more space there.
+            "user-agent" => req.user_agent = v.chars().filter(|c| (' '..='~').contains(c) && *c != '<').take(300).collect(),
+            // One length only, given in one way.
+            "content-length" | "transfer-encoding" if req.chunked || req.content_length.is_some() => return Err(bad()),
+            "content-length" => req.content_length = Some(number(v, 10)?),
+            "transfer-encoding" if version == "HTTP/1.1" && v.eq_ignore_ascii_case("chunked") => req.chunked = true,
+            "transfer-encoding" => return Err(bad()),
+            "expect" => req.expect_continue = v.eq_ignore_ascii_case("100-continue"),
+            "connection" => {
+                let v = v.to_ascii_lowercase();
+                if v.contains("close") {
+                    req.keep_alive = false;
+                } else if v.contains("keep-alive") {
+                    req.keep_alive = true;
                 }
-                "transfer-encoding" => req.chunked = v.to_ascii_lowercase().contains("chunked"),
-                "expect" => req.expect_continue = v.eq_ignore_ascii_case("100-continue"),
-                "connection" => {
-                    let v = v.to_ascii_lowercase();
-                    if v.contains("close") {
-                        req.keep_alive = false;
-                    } else if v.contains("keep-alive") {
-                        req.keep_alive = true;
-                    }
-                }
-                _ => {}
             }
+            _ => {}
         }
     }
     Ok(Some(req))
@@ -353,15 +371,14 @@ fn read_body<R: BufRead>(r: &mut R, req: &Request, limit: u64, mut sink: impl Fn
         loop {
             line.clear();
             read_line(r, &mut line, MAX_CHUNK_LINE, Instant::now() + HEADER_TIME)?;
-            let size = u64::from_str_radix(line.trim().split(';').next().unwrap_or("0"), 16)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
+            let size = number(line.split(';').next().unwrap_or("").trim_end(), 16)?;
             if size == 0 {
                 // Trailers, up to an empty line.
                 let (mut left, until) = (MAX_HEADER, Instant::now() + HEADER_TIME);
                 loop {
                     line.clear();
                     left -= read_line(r, &mut line, left, until)?;
-                    if line.trim().is_empty() {
+                    if line.is_empty() || line == "\r\n" {
                         return Ok(total);
                     }
                 }
@@ -372,6 +389,9 @@ fn read_body<R: BufRead>(r: &mut R, req: &Request, limit: u64, mut sink: impl Fn
             copy(r, size, &mut total)?;
             line.clear();
             read_line(r, &mut line, MAX_CHUNK_LINE, Instant::now() + HEADER_TIME)?;
+            if line != "\r\n" {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "bad chunk"));
+            }
         }
     }
     let len = req.content_length.unwrap_or(0);
@@ -909,6 +929,41 @@ mod tests {
         // Used to overflow and pass the limit.
         let e = body("1\r\na\r\nffffffffffffffff\r\naaaa", 5).unwrap_err();
         assert_eq!(e.to_string(), "body too large");
+    }
+
+    #[test]
+    fn unclear_lengths_are_refused() {
+        let post = |h: &str| parse(&format!("POST / HTTP/1.1\r\n{h}\r\n\r\n"));
+        assert_eq!(post("content-length:5").unwrap().unwrap().content_length, Some(5));
+        assert!(post("Transfer-Encoding: Chunked").unwrap().unwrap().chunked);
+        for h in [
+            "Content-Length: +5",
+            "Content-Length: ",
+            "Content-Length: 5, 5",
+            "Content-Length: 5\r\nContent-Length: 5",
+            "Content-Length: 0\r\nTransfer-Encoding: chunked",
+            "Transfer-Encoding: chunked\r\nContent-Length: 5",
+            "Transfer-Encoding: xchunked",
+            "Transfer-Encoding: chunked, identity",
+            "Transfer-Encoding: gzip",
+            "Content-Length : 5",
+            " Content-Length: 5",
+            "X: a\r\n Content-Length: 5",
+            "X: a\nContent-Length: 5",
+            "X: a\rContent-Length: 5",
+            "Content-Length",
+            ": 5",
+            " \r\nContent-Length: 5",
+        ] {
+            assert!(post(h).is_err(), "{h:?}");
+        }
+        assert!(parse("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n").is_err());
+        let req = post("Transfer-Encoding: chunked").unwrap().unwrap();
+        let body = |b: &str| read_body(&mut b.as_bytes(), &req, 9, |_| {});
+        assert_eq!(body("3;x=y\r\nabc\r\n0\r\n\r\n").unwrap(), 3);
+        for b in ["+3\r\nabc\r\n0\r\n\r\n", "\r\n\r\n", "3\nabc\r\n0\r\n\r\n", "3\r\nabcd\r\n0\r\n\r\n"] {
+            assert!(body(b).is_err(), "{b:?}");
+        }
     }
 
     #[test]

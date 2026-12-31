@@ -29,6 +29,21 @@ pub fn client_key(ip: IpAddr) -> String {
     }
 }
 
+/// Providers hand out IPv6 networks as large as a /48, which holds 65,536 of the /64
+/// networks above. All of a /48 together gets as much as this many clients.
+const SITE: u32 = 4;
+
+/// How the client keys of an IPv6 client's /48 start. None for IPv4.
+fn site(client: &str) -> Option<&str> {
+    let net = client.strip_suffix("::/64")?;
+    Some(&net[..=net.rfind(':')?])
+}
+
+/// What to count for a client, with the most that is allowed: itself, then its /48.
+pub fn counted(client: &str, max: u32) -> impl Iterator<Item = (&str, u32)> {
+    [(client, max)].into_iter().chain(site(client).map(|s| (s, max * SITE)))
+}
+
 #[derive(Default)]
 struct Open {
     total: usize,
@@ -60,8 +75,9 @@ impl Connections {
         let o = &mut *guard;
         let mine = o.by_client.get(&key).map_or(0, VecDeque::len);
         let full = o.total >= MAX_CONNS;
+        let crowd = site(&key).map_or(0, |s| o.by_client.iter().filter(|(k, _)| k.starts_with(s)).map(|(_, c)| c.len()).sum());
         let most = if full { o.by_client.values_mut().max_by_key(|c| c.len()).filter(|c| c.len() > mine + 1) } else { None };
-        if mine >= MAX_CONNS_PER_CLIENT || (full && most.is_none()) {
+        if mine >= MAX_CONNS_PER_CLIENT || crowd >= MAX_CONNS_PER_CLIENT * SITE as usize || (full && most.is_none()) {
             // At most one line a minute, so a flood can't fill the log.
             if o.warned.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
                 o.warned = Some(Instant::now());
@@ -127,9 +143,12 @@ impl Rate {
     pub fn allow(&self, key: &str) -> bool {
         let mut m = self.seen.lock().unwrap();
         m.retain(|_, (_, since)| since.elapsed() < self.window);
-        let e = m.entry(key.to_string()).or_insert((0, Instant::now()));
-        e.0 = e.0.saturating_add(1);
-        e.0 <= self.max
+        // Stops at the first refusal, so one client alone can't use up what its /48 gets.
+        counted(key, self.max).all(|(key, max)| {
+            let e = m.entry(key.to_string()).or_insert((0, Instant::now()));
+            e.0 = e.0.saturating_add(1);
+            e.0 <= max
+        })
     }
 }
 
@@ -156,6 +175,18 @@ mod tests {
         drop(held);
         let o = c.0.lock().unwrap();
         assert!(o.total == 0 && o.by_client.is_empty());
+    }
+
+    #[test]
+    fn a_large_ipv6_network_cannot_take_all_slots() {
+        let (c, tcp) = (Connections::new(), socket());
+        let ip = |site: u16, net: usize| IpAddr::from([0x2001, 0xdb8, site, net as u16, 0, 0, 0, 1]);
+        let max = MAX_CONNS_PER_CLIENT * SITE as usize;
+        let mut held: Vec<Slot> = (0..max).map(|i| c.open(ip(0, i), &tcp).unwrap()).collect();
+        assert!(c.open(ip(0, max), &tcp).is_none());
+        held.push(c.open(ip(1, 0), &tcp).unwrap());
+        held.swap_remove(0);
+        assert!(c.open(ip(0, max), &tcp).is_some());
     }
 
     #[test]
@@ -190,5 +221,9 @@ mod tests {
         assert!((0..SAVES.0).all(|_| r.allow(&key("2001:db8::1"))));
         assert!(!r.allow(&key("2001:db8::2"))); // same /64
         assert!(r.allow(&key("2001:db8:0:1::1")));
+        // The rest of what the /48 gets, spread over many /64s.
+        assert!((0..SAVES.0 * (SITE - 1) - 1).all(|i| r.allow(&key(&format!("2001:db8:0:{:x}::1", i + 2)))));
+        assert!(!r.allow(&key("2001:db8:0:ffff::1")));
+        assert!(r.allow(&key("2001:db8:1::1")) && r.allow(&key("10.0.0.1")));
     }
 }

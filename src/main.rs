@@ -141,6 +141,7 @@ fn main() {
             let done = match args.get(1).map(String::as_str) {
                 Some("install") => winsvc::install(),
                 Some("uninstall") => winsvc::uninstall().map(|()| String::new()),
+                Some("remove-data") => winsvc::remove_data().map(|()| String::new()),
                 Some("stop") => winsvc::stop(args.get(2).map(std::path::Path::new)).map(|()| String::new()),
                 _ => usage(),
             };
@@ -288,8 +289,8 @@ fn serve(args: &[String]) {
         udp_port,
     });
 
-    let tcp = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| die(format!("cannot listen on {listen}: {e}")));
-    let udp = std::net::UdpSocket::bind(&udp_addr).unwrap_or_else(|e| die(format!("cannot listen on UDP {udp_addr}: {e}")));
+    let tcp = port::tcp(&listen).unwrap_or_else(|e| die(format!("cannot listen on {listen}: {e}")));
+    let udp = port::udp(&udp_addr).unwrap_or_else(|e| die(format!("cannot listen on UDP {udp_addr}: {e}")));
     let port = tcp.local_addr().map(|a| a.port()).unwrap_or(9000);
     let ipv4_only = tcp.local_addr().is_ok_and(|a| a.is_ipv4() && (a.ip().is_unspecified() || a.ip().is_loopback()));
     let _ipv6 = ipv4_only.then(|| {

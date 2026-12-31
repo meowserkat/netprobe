@@ -5,6 +5,7 @@
 //! start of this version an existing `admin-token` becomes the password.
 
 use crate::certs::{self, Paths};
+use crate::limits::counted;
 use crate::tls;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -237,11 +238,12 @@ impl Auth {
     fn failures(&self, client: &str) -> Result<u32, LoginError> {
         let mut fails = self.fails.lock().unwrap();
         fails.retain(|_, (_, since)| since.elapsed() < LOCKOUT);
-        match fails.get(client) {
-            Some((n, since)) if *n >= MAX_FAILS => Err(LoginError::Locked(LOCKOUT.saturating_sub(since.elapsed()).as_secs() + 1)),
-            Some((n, _)) => Ok(*n),
-            None => Ok(0),
+        for (key, max) in counted(client, MAX_FAILS) {
+            if let Some((_, since)) = fails.get(key).filter(|(n, _)| *n >= max) {
+                return Err(LoginError::Locked(LOCKOUT.saturating_sub(since.elapsed()).as_secs() + 1));
+            }
         }
+        Ok(fails.get(client).map_or(0, |(n, _)| *n))
     }
 
     /// Wait for a turn. Each check uses 128 MB and a CPU core, so few run at once.
@@ -275,10 +277,16 @@ impl Auth {
                 fails.remove(client);
             }
             Err(LoginError::Wrong) => {
-                let e = fails.entry(client.to_string()).or_insert((0, Instant::now()));
-                e.0 += 1;
-                if e.0 >= MAX_FAILS {
-                    e.1 = Instant::now();
+                let mut locked = false;
+                for (key, max) in counted(client, MAX_FAILS) {
+                    let e = fails.entry(key.to_string()).or_insert((0, Instant::now()));
+                    e.0 += 1;
+                    if e.0 >= max {
+                        e.1 = Instant::now();
+                        locked = true;
+                    }
+                }
+                if locked {
                     return Err(LoginError::Locked(LOCKOUT.as_secs()));
                 }
             }
@@ -540,6 +548,18 @@ mod tests {
         assert!(matches!(a.login("1.2.3.4", "admin", "no"), Err(LoginError::Locked(_))));
         assert!(matches!(a.login("1.2.3.4", "admin", "pw123456"), Err(LoginError::Locked(_))));
         assert!(a.login("5.6.7.8", "admin", "pw123456").is_ok());
+    }
+
+    #[test]
+    fn lockout_covers_a_large_ipv6_network() {
+        let a = auth("lockout6", "pw123456");
+        // The last wrong password that the /48 gets, from its fourth /64.
+        a.fails.lock().unwrap().insert("2001:db8:0:".into(), (MAX_FAILS * 4 - 1, Instant::now()));
+        assert!(a.login("2001:db8:0:1::/64", "admin", "pw123456").is_ok());
+        assert!(matches!(a.login("2001:db8:0:2::/64", "admin", "no"), Err(LoginError::Locked(_))));
+        assert!(matches!(a.login("2001:db8:0:3::/64", "admin", "pw123456"), Err(LoginError::Locked(_))));
+        assert!(a.login("2001:db8:1:1::/64", "admin", "pw123456").is_ok());
+        fs::remove_dir_all(&a.paths.dir).unwrap();
     }
 
     #[test]

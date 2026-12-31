@@ -214,7 +214,7 @@ The output shows upstream and downstream loss separately, plus duplicates, reord
 - **Firewall:** open 9000/tcp and 9001/udp.
 - **Browser streams** are capped at 5. Browsers allow only 6 connections per server, and one is kept free so latency can be measured during the transfer.
 - **Computer-name lookups** need the server to reach the testers on UDP 137 (NetBIOS) or a DNS server with reverse (PTR) records.
-- **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address (for IPv6, the same /64 network). Sessions last 12 hours from last use and work only from the address that signed in, so you sign in again after changing networks.
+- **Admin sign-in** locks for 15 minutes after 8 wrong passwords from the same IP address (for IPv6, the same /64 network, or 32 from the same /48). Sessions last 12 hours from last use and work only from the address that signed in, so you sign in again after changing networks.
 - **IPv6:** netprobe listens on IPv4. It also keeps its port taken on the computer's IPv6 addresses, so that no other program there can pose as netprobe, and doesn't start if another program already has it. To serve IPv6, use `--listen [::]:9000`.
 - **Limits:** 1,024 open connections in total and 128 per address (a browser uses up to 6), and 60 saved results per address in 10 minutes and 500 in a day. When all connections are taken, the address with the most loses its oldest one to a new visitor. Behind a NAT, everyone counts as one address. Saving stops when `data/results.enc` reaches 44 MB; export and clear the results to continue.
 - **Admin password:** stored only as a scrypt hash. Checking it uses 128 MB of memory for a moment, and at most two are checked at once.
