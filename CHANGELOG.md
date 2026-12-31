@@ -5,6 +5,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-31
+
 ### Added
 - The certificate's SHA-256 fingerprint, in the log and on the Certificate tab, to compare with the one the browser shows.
 - `--trusted-proxy IP`: behind that reverse proxy, limits and results use the visitor's address from `X-Forwarded-For`.
@@ -254,7 +256,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - `Expect: 100-continue` support for uploads.
 - Dockerfile, systemd unit, README.
 
-[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.16...HEAD
+[Unreleased]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.17...HEAD
+[0.0.17]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.16...netprobe-v0.0.17
 [0.0.16]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.15...netprobe-v0.0.16
 [0.0.15]: https://github.com/meowserkat/netprobe/compare/netprobe-v0.0.14...netprobe-v0.0.15
 [0.0.14]: https://github.com/meowserkat/netprobe/compare/f1f603a...netprobe-v0.0.14
